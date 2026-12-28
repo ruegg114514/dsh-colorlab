@@ -2612,16 +2612,6 @@ window.__ModuleLoader__.load({
       return pct === null ? null : pct / 100
     }
 
-    /**
-     * 文件预览 / 改动卡片的浓度（0–1）；null = 跟随代码块档。
-     *
-     * 为什么和代码块分开：代码块是「围栏里的代码」，文件预览是「宿主画的
-     * diff 卡片」，两者由不同的宿主类名承载。用户可能想调其中一个而不动另一个。
-     */
-    function glassPreviewAlpha(from) {
-      const pct = glassIndependent(from, 'glassPreviewOpacity', 100)
-      return pct === null ? null : pct / 100
-    }
 
     /**
      * 浮层模糊半径（px）；null = 跟随 `glassBlur + 10`（封顶 40）。
@@ -2635,41 +2625,6 @@ window.__ModuleLoader__.load({
       if (px !== null) return px
       return Math.min(40, blur + 10)
     }
-
-    /**
-     * 输入卡 / 任务卡的模糊半径（px）；null = 跟随 `glassBlur`。
-     *
-     * ⚠️ **与参照插件的分歧（有意为之）**：
-     * dsh-glass-ranswork 把 composerBlur 挂在 `[data-composer-card]::before`
-     * 上做真模糊 —— 因为**它没有做输入卡硬裁**，输入卡背后是活的正文，
-     * 必须糊掉才不穿帮。
-     *
-     * 我们做了 seat lift（见 syncSeatLift）：输入卡被抬成滚动容器的 flex
-     * 兄弟，聊天内容**物理硬断在卡片上沿**，卡片背后根本没有文字。
-     * 所以 2026-10-22 就已经把这张卡的 backdrop-filter 删掉了
-     * （保留只有「成为 fixed 后代包含块 → tooltip 坐标错乱」的风险，
-     * 没有任何收益）。
-     *
-     * 那么本字段在我们这里管什么？——**输入卡的浓度**，不是模糊。
-     * 见 glassComposerAlpha()。模糊值本身仍然保留并接线，
-     * 用于「任务卡」这类**没有硬裁**、背后确实有内容的卡片。
-     */
-    function glassComposerBlurPx(from, blur) {
-      const px = glassIndependent(from, 'glassComposerBlur', 80)
-      return px === null ? blur : px
-    }
-
-    /**
-     * 输入卡的浓度（0–1）；null = 跟随浮层档。
-     *
-     * 这才是 `glassComposerBlur` 在我们架构里的真实消费者 —— 见上方注释。
-     * 用户报「输入框里的字发虚」时，真正要调的是浓度而不是模糊。
-     */
-    function glassComposerAlpha(from, floatAlpha) {
-      const pct = glassIndependent(from, 'glassComposerBlur', 100)
-      return pct === null ? floatAlpha : pct / 100
-    }
-
 
 
     /** 合成：下层不透明度 under，本层涂 a，结果不透明度。 */
@@ -2750,235 +2705,79 @@ window.__ModuleLoader__.load({
       return glassDeltaAlpha(alpha, glassFloatTarget(alpha, fogRatio, from))
     }
 
-    /**
-     * 代码块浓度（令牌层与选择器层**共用**这一个公式，2026-10-22 改为差值档）。
-     *
-     * 为什么必须共享：`pre` 的底色有两条生效路径 ——
-     *   a) 令牌 `--shiki-background` / `--dsw-alias-markdown-code-block`；
-     *   b) 玻璃表 `pre{background-color:…}` 的 !important（直接压宿主规则）。
-     * 两条若公式不一致，改浓度滑块会出现「横幅透、正文不透」这类分层错位。
-     */
-    function glassSolidAlpha(alpha, from) {
-      return glassDeltaAlpha(alpha, Math.min(1, alpha + glassTier(from).code))
-    }
 
-     /**
-      * 生成「整窗玻璃」令牌覆盖。
+    /**
+     * 玻璃主题的令牌覆盖 —— **只有一处**。
      *
-     * ## 为什么需要这一步
+     * 2026-11 重写：不再做全局透明。
      *
-     * 只把三列设成半透明，窗口里**所有的浮层和卡片仍然是实心的** ——
-     * 卡片、代码块、思考块、输入框、菜单、对话框各有自己的不透明底，
-     * 它们铺在玻璃上，看起来就是「一块块不透明的板子漂浮在透明背景上」。
+     * 旧版把 `--dsw-alias-bg-*` / `--dsw-specific-*` / `--shiki-background` /
+     * `--changes-fill` 等几十个表面令牌一并改成 rgba 半透明，于是「透明」
+     * 覆盖了整个窗口 —— 连那些根本没有模糊、也不该透明的浮层一起变透明
+     * （用户截图里的工具菜单就是这样变成「假玻璃」的）。
      *
-     * 要让**整个窗口**都呈现玻璃质感，必须把这些表面令牌也换成半透明。
+     * 现在的规则只有一条：**透明只出现在真正有玻璃的地方**。
      *
-     * ## 令牌 vs 选择器
+     * 宿主里唯一「底色与模糊长在同一个元素上」的材质通路是 MenuSurface：
+     * 它的 `.material` 内层同时消费 `--dsw-menu-surface-fill`（底色）与
+     * `--dsw-menu-backdrop-filter`（模糊）。所以我们只保留这两个令牌 ——
+     * 透明与模糊成对出现，不会再有「透了但没糊」的中间态。
      *
-     * 优先改令牌而不是加 DOM 选择器，理由（参考实现也踩过）：
-     *   - 令牌是宿主自己声明的位置，覆盖它不会碰 DOM 结构
-     *   - 不会与第三方插件的类名哈希冲突
-     *   - 宿主所有引用该令牌的组件一起生效，不会漏
-     *
-     * 之前几次失败的教训：往 DOM 上加硬选择器，既漏层又容易崩。
+     * 其余表面（卡片、代码块、输入卡、tooltip、对话框…）回到宿主的实色底，
+     * 需要玻璃的地方由 buildGlassSheet 里的**具体选择器规则**单独给
+     * 「半透明 + backdrop-filter」一对声明。
      *
      * @param {object} surf - 当前表面色。
-     * @param {boolean} isDark - 深色模式。
-     * @param {number} alpha - 基础浓度 0..1。
-     * @param {number} fog - 浮层浓度 0..1（浮层需要更浓，否则读不清字）。
+     * @param {boolean} isDark - 深色模式（保留签名以对齐调用方，未使用）。
+     * @param {number} alpha - 表面浓度 0..1（只影响菜单表面）。
+     * @param {number} fog - 浮层浓度 0..1（保留签名，未使用）。
+     * @param {object} from - 已生效设置。
      * @returns {string[]} 令牌声明数组（不含 selector 包裹）。
      */
     function glassTokenDecls(surf, isDark, alpha, fog, from) {
       const out = []
-      /* 🔧 push 升级为「颜色预补偿」语义（2026-10-22，修「卡片/代码块/
-       * 输入卡变成正文背景色」）：浓度仍按差值档（调用方不变），但涂的
-       * **颜色**换成预补偿色 —— 穿过列（base@α）的稀释后恰好还原成
-       * 该表面自己的色。不做这步，合成后全是 base 味（Mariana 色板
-       * 各色太接近，一稀释就分不出谁是谁）。
-       * 基准取中栏 base：绝大多数表面坐在中栏；侧栏里的少数面板会
-       * 略偏，可接受。 */
-      const columnColor = surf.base || '#343D46'
-      const push = (name, color, a) => {
-        if (!color) return
-        const aa = Math.min(1, Math.max(0, a))
-        const F = glassComposite(alpha, aa)
-        out.push(name + ':' + hexToRgba(glassSurfaceColor(columnColor, color, alpha, F), aa) + ' !important')
-      }
-      /* ══ 差值上色（2026-10-22，见上方「玻璃浓度体系」长注释）══
+      const overlay = (surf && (surf.overlay || surf.layer2 || surf.base)) || null
+      /* ① 两处**窗**令牌：让壁纸透上来。它们不是"表面透明"，
+       * 而是玻璃的开口 —— 三列与侧栏在它们之下绘制。
        *
-       * 列（三列选择器规则）涂 α —— 它就是浮层下面的合成不透明度 B。
-       * 本函数所有令牌都是**坐在列上的第 2 层**，一律涂"差值"：
-       *   a = (目标 F − α) / (1 − α)
-       * 卡片上的最终合成 = α + (1−α)·a = F，精确收敛，不再连乘爆炸。
-       *
-       * fog 滑块（0–40%）语义同步修正：它是浮层合成目标的**微调量**
-       * （最多 +0.10），不再是"浮层自身浓度"。fog=0 → 浮层 F=α+0.10；
-       * fog=40% → F=α+0.20。
-       *
-       * （历史：旧公式让卡片涂 α−0.18、代码块涂 α−0.10 —— 方向看似对，
-       * 但"卡片自己那层的浓度"和"卡片上的最终合成"是两回事，两层连乘
-       * 后卡片永远比列实，壁纸信号 2%。差值公式才是自洽的那一个。） */
-      const fogRatio = Math.max(0, Math.min(1, fog / 0.4)) /* 0..1，浮层浓度滑块的归一值 */
-      const layerAlpha = Math.min(1, alpha)
-      /* 浮层档：卡片/气泡/菜单/输入卡/行内代码 —— 合成目标 α+0.10(+fog 微调)，
-         本层涂差值。 */
-      const floatTarget = glassFloatTarget(layerAlpha, fogRatio, from)
-      const fogAlpha = glassFloatAlpha(layerAlpha, fogRatio, from)
-      /* 代码块档：合成目标 α+0.14（读长代码，比卡片再实一点）。
-         与选择器层的 `pre` 规则共用 glassSolidAlpha，见该函数注释。 */
-      const solidAlpha = glassSolidAlpha(layerAlpha, from)
-      /* hover/active：浮层之上的第 3 层，增量小、瞬态。 */
-      const tier = glassTier(from)
-      const hoverAlpha = glassDeltaAlpha(floatTarget, Math.min(1, floatTarget + tier.hover))
-      const activeAlpha = glassDeltaAlpha(floatTarget, Math.min(1, floatTarget + tier.active))
-
-      /* ① 整页底：透明，让背景层透上来。
-       *    注意这一步不改成半透明 —— 透明才能看到背景层。 */
+       * `--dsw-alias-bg-base`：整页底。
+       * `--dsw-specific-sidebar-fill`：侧栏底，同时被标题栏探针消费
+       * （必须保持 transparent，否则主进程 setTitleBarOverlay 会拿到
+       * 一个不透明色、顶部变死板一条）。 */
       out.push('--dsw-alias-bg-base:transparent !important')
-
-      /* ② 侧栏底色令牌 = transparent。
-       *
-       * 它同时被两处消费，必须先讲清链路才不会改坏：
-       *
-       *   a) 侧栏元素（_sidebarCol）与标题栏拖动区（_frame::before）铺底；
-       *   b) preload 的隐藏探针：
-       *        const probe = document.createElement('span')
-       *        probe.style.cssText = '…background-color:var(--dsw-specific-sidebar-fill)…'
-       *      然后 canvas 归一化 → IPC → mainWindow.setTitleBarOverlay({color})
-       *
-       * 🔧 上一版把这里改成 rgba(0.75)，结果**左侧栏的玻璃效果失效了** ——
-       * 因为侧栏内部多个元素都铺这个色，alpha 叠 alpha 又变回实心。
-       * 说明这个令牌必须保持 transparent，侧栏的层次由 _sidebarCol 那条规则接管。
-       *
-       * 那标题栏怎么办？探针走 canvas 归一化：
-       *   context.fillStyle = 'transparent' → getImageData → rgba(0,0,0,0)
-       * 送出的是括号形式的 rgba(...)，**能通过主进程的 validColor 正则**，
-       * 于是 setTitleBarOverlay 收到全透明色，覆盖层让出窗口材质。
-       * 之前「标题栏没变化」不是被拒，而是那一栏本来就该由窗口材质呈现，
-       * 需要窗口开启透明材质才会真正透 —— 那是宿主窗口的事，不是页面 CSS 能做的。 */
       out.push('--dsw-specific-sidebar-fill:transparent !important')
-
-      /* ③ 分层表面：全部走**浮层档差值**（它们都铺在列之上：卡片体、
-       *    浮层面板、tooltip —— 宿主消费点实测：.kuvljq_card 用 layer-1、
-       *    面板浮层用 overlay）。旧写法给它们直涂 layerAlpha(0.78)，
-       *    列 0.78 + 本层 0.78 连乘 = 0.95 → 卡片上壁纸只剩 2%。 */
-      const layer1 = surf.layer1 || surf.base
-      const layer2 = surf.layer2 || layer1
-      const layer3 = surf.layer3 || layer2
-      const overlay = surf.overlay || layer2
-      push('--dsw-alias-bg-layer-1', layer1, fogAlpha)
-      push('--dsw-alias-bg-layer-2', layer2, fogAlpha)
-      push('--dsw-alias-bg-layer-3', layer3, fogAlpha)
-      push('--dsw-alias-bg-overlay', overlay, fogAlpha)
-
-      /* ④ 浮层专名：菜单/提示/选择器/气泡/输入框 —— 同为浮层档。
-       *    （旧注释说"用 fog 比 alpha 高"：在差值体系里成立 ——
-       *    浮层**合成**目标确实比列高 0.10，只是本层涂的是差值。） */
-      const bubble = surf.bubble || layer1
-      const hover = surf.hover || layer1
-      push('--dsw-specific-bubble', bubble, fogAlpha)
-      push('--dsw-specific-menu', overlay, fogAlpha)
-      push('--dsw-specific-tip', overlay, fogAlpha)
-      push('--dsw-specific-selector', hover, fogAlpha)
-      /* 输入框令牌回到半透明：挡字靠上层的强模糊，不靠涂死。 */
-      push('--dsw-specific-input-major', layer1, fogAlpha)
-      push('--dsw-alias-tooltip-bg', overlay, fogAlpha)
-
-      /* ⑤ 其它背景令牌：一起半透明，否则个别组件仍是实心板。
-       *    骨架/占位走各自的弱档差值（合成目标低于浮层）。 */
-      /* 骨架/占位：差值体系里"合成目标低于列"数学上做不到（涂不出比
-         下层更透的层），它们的视觉弱化本来就靠**颜色差**（layer1 比 base
-         浅）而不是浓度差 —— 所以同用浮层档，别再叠独立弱档。 */
-      /* ⑤ 其它背景令牌：一起半透明，否则个别组件仍是实心板。
-       * （document-preview 不在这里 —— 它走 ⑪ 的"近实色"特例。） */
-      push('--dsw-alias-bg-module-platform', layer1, fogAlpha)
-      push('--dsw-alias-bg-multi-select', layer1, fogAlpha)
-      push('--dsw-alias-bg-skeleton', layer1, fogAlpha)
-      push('--dsw-alias-markdown-placeholder', layer2, fogAlpha)
-      push('--dsw-alias-markdown-tag', layer2, fogAlpha)
-
-      /* ⑥ 代码块：**代码块档**（合成目标 α+0.14，比卡片实一点读得清，
-       *    又不至于把壁纸信号连乘吃掉）。 */
-      const code = surf.code || layer2
-      const solidTarget = Math.min(1, layerAlpha + tier.code)
-      push('--dsw-alias-markdown-code-block', code, solidAlpha)
-      /* 横幅：列上的第 2 层，合成目标 = 代码块档 + banner 增量。 */
-      push('--dsw-alias-markdown-code-block-banner', code,
-        glassDeltaAlpha(layerAlpha, Math.min(1, solidTarget + tier.banner)))
-      /* ⚠️ 关键：Shiki 把 --shiki-background 写在 <pre> 的**内联样式**上，
-       * 内联样式优先级高于任何 CSS 规则。
-       * 只改 --dsw-alias-markdown-code-block 不够 —— Shiki 读的是
-       * --shiki-background，它还是实色（#2E363F），所以代码块永远是不透明的。
-       * 必须把它也改成半透明。 */
-      push('--shiki-background', code, solidAlpha)
-
-      /* ⑦ 代码块背景（我们自己注入的 token）。同样走预补偿（与 push 同式）。 */
-      out.push('--dmt-md-code-bg:' + hexToRgba(
-        glassSurfaceColor(columnColor, code, alpha, glassComposite(alpha, solidAlpha)), solidAlpha) + ' !important')
-      /* ⑦b 行内代码底色（宿主真源，2026-10-22 堵漏）。
-       * 宿主规则 `_markdown :not(pre)>code{background-color:var(--dsw-alias-markdown-inline-code)}`
-       * 特异性 (0,2,1)，压过我们细节表的 `code{background:var(--dmt-md-code-bg)}` (0,1,1) ——
-       * 行内代码实际吃的是**这个**令牌，而它的原值（resolveTokens 写成 bubble 实色）
-       * 不在玻璃表里 → 玻璃开着行内代码仍是实色片。必须一起压成 rgba。
-       * 浓度用 fogAlpha：行内代码只有几十 px 高，字比代码块小，透一点没关系。 */
-      push('--dsw-alias-markdown-inline-code', surf.bubble || layer1, fogAlpha)
-
-      /* ⑧ 交互态：hover / active 也要半透明，否则鼠标一上去就变实心块。
-       *    它们是**浮层之上的第 3 层**（hover 铺在卡片上）—— 差值基准
-       *    是浮层合成 floatTarget，不是列 α；增量小、瞬态。 */
-      push('--dsw-alias-interactive-bg-hover', hover, hoverAlpha)
-      push('--dsw-alias-interactive-bg-active', hover, activeAlpha)
-      push('--dsw-alias-button-tool-bar-fill', layer1, fogAlpha)
-
-      /* ⑨ 卡片填充：四个卡片组件用各自的令牌。
-       * ⚠️ 真机修正（2026-10-22「卡片不受浓度影响」）：宿主把这四个变量
-       * 声明在**卡片元素自己**的类上（`.kuvljq_card{--changes-fill:…}`，
-       * 计划/排程卡甚至同一类声明+消费）。自定义属性**不会从 body 继承过
-       * 元素的本地声明** —— 这里写在 body 的 !important 对卡片元素完全无效。
-       * 真正的覆盖在 buildGlassSheet 末尾按 detectCardTargets 的检测结果
-       * 逐元素写（见「卡片填充变量：写在声明元素上」一节）。body 级声明
-       * 保留：它仍覆盖那些"消费但不声明"的元素（如未来新组件）。 */
-      push('--changes-fill', layer2, fogAlpha)
-      push('--deliverable-fill', layer2, fogAlpha)
-      push('--plan-card-fill', layer2, fogAlpha)
-      push('--card-fill', layer2, fogAlpha)
-      /* 另外三种卡片/表面令牌（扫 app.asar 找到的，之前漏了）：
-       *   settings-card-fill → agent-preset 的「智能体预设」卡片
-       *   onboarding-card-fill → settings-account 的引导卡
-       *   menu-surface-fill → ui-theme 的菜单表面
-       * 不补它们，这几处会保持宿主不透明底，看起来是「一块没处理的板」。 */
-      push('--dsw-alias-settings-card-fill', layer2, fogAlpha)
-      push('--dsw-alias-onboarding-card-fill', layer2, fogAlpha)
-      push('--dsw-menu-surface-fill', overlay, fogAlpha)
-
-      /* ⑩（②#3 对齐参考插件）关掉宿主菜单/面板材质层自带的 blur(40px)。
-       * 宿主原话：`--dsw-menu-backdrop-filter:blur(40px) saturate(150%)`，
-       * 被 CVUQCW_panel / v1kfCW_panel::before / _material_ri079 等消费 ——
-       * 我们给 [role=dialog/menu] 已经加了自己的 backdrop-filter，
-       * 两层糊同一个 backdrop = 双重模糊，观感发闷（参考插件同样处理）。
-       * 浮层的雾面由我们的 frostedFilter 统一负责。
+      /* ② 菜单表面：**唯一**的半透明表面令牌。浓度跟随表面浓度滑块，
+       * 夹在 0.55–0.85：再低读不清字，再高就看不出背后的东西。 */
+      if (overlay !== null) {
+        const tint = Math.max(0, Math.min(1, Number(alpha) || 0.65))
+        const menuFillAlpha = Math.min(0.85, Math.max(0.55, 0.45 + tint * 0.4))
+        out.push('--dsw-menu-surface-fill:'
+          + hexToRgba(overlay, menuFillAlpha) + ' !important')
+      }
+      /* ③ 三个**窄范围**的表面令牌：它们各自只被一类组件消费，
+       * 半透明不会外溢，属于"逐个补"而不是"全局一刀切"。
        *
-       * ⚠️ 2026-10-27（用户报「后台任务悬浮窗没有玻璃模糊」）：关令牌的前提是
-       * 「我们的 frostedFilter 一定补得上」，但 MenuSurface 的底色/模糊其实
-       * 长在**内层 .material 子元素**上（`position:absolute;inset:0;z-index:-1;
-       * background:var(--dsw-menu-surface-fill);backdrop-filter:var(--dsw-menu-
-       * backdrop-filter)`），而我们的规则挂在**外层** [role=dialog/menu] 上。
-       * 后台任务面板（ui-jobs）这个实例的外层**没有 role**（role 由调用方透传，
-       * 它只传了 className/style）—— 于是：外层没我们的 blur，子层的 blur
-       * 又被这条令牌关了 → 半透明底 + 无模糊 = 文字直接穿透。
+       *   --dsw-alias-tooltip-bg        tooltip 底（浮在活文字上 → 与 blur 成对）
+       *   --dsw-alias-settings-card-fill 设置页里的卡片
+       *   --dsw-alias-onboarding-card-fill 引导卡
        *
-       * 修法不是恢复令牌（那会让有 role 的对话框双重模糊），而是给
-       * MenuSurface 外层补上 `.material` 等效的 blur —— 见下面 ⑩b。 */
-      out.push('--dsw-menu-backdrop-filter:none !important')
-
-
-      /* ⑪（②#5 对齐参考插件）文件预览卡保持**近实色**。
-       * 预览区是"读小字"的地方（PDF/文本正文），用户口径：压在糊掉的
-       * 壁纸上读不清。参考插件直接给实色面板底 —— 我们保留一点玻璃感，
-       * 合成目标拉到 0.92（差值涂），比代码块档还实。 */
-      push('--dsw-alias-bg-document-preview', layer1,
-        glassDeltaAlpha(alpha, Math.min(1, alpha + 0.24)))
-
+       * 浓度用浮层档（0.62 左右）：它们都是"板"，不是背景。 */
+      if (overlay !== null) {
+        const tint = Math.max(0, Math.min(1, Number(alpha) || 0.65))
+        const boardAlpha = Math.min(0.9, Math.max(0.5, 0.35 + tint * 0.42))
+        out.push('--dsw-alias-tooltip-bg:' + hexToRgba(overlay, boardAlpha) + ' !important')
+        out.push('--dsw-alias-settings-card-fill:'
+          + hexToRgba(surf.layer2 || overlay, boardAlpha) + ' !important')
+        out.push('--dsw-alias-onboarding-card-fill:'
+          + hexToRgba(surf.layer2 || overlay, boardAlpha) + ' !important')
+      }
+      /* 菜单材质层的模糊：与上面的底色**成对**出现。
+       * 等高线模式降级为 none（底图 8fps 换像素，活着的高斯是纯浪费）。 */
+      out.push(contourActive
+        ? '--dsw-menu-backdrop-filter:none !important'
+        : '--dsw-menu-backdrop-filter:blur('
+          + glassOverlayBlurPx(from, parsePercent(from && from.glassBlur, 0, 80, 16))
+          + 'px) saturate(120%) !important')
       return out
     }
 
@@ -3029,6 +2828,34 @@ window.__ModuleLoader__.load({
       const codeSurface = surf.code || surf.layer2 || surf.base || '#2E363F'
       const alpha = parsePercent(s.glassTint, 0, 100, 65) / 100
       const blur = parsePercent(s.glassBlur, 0, 80, 16)
+
+      /* ══ 表面浓度档（2026-11 重做后重新引入，但**不走令牌**）══════════
+       *
+       * 透明由每个表面自己的规则声明 —— 不再广播到 body 令牌，
+       * 所以没有「不知道谁消费了它」的覆盖面问题。
+       *
+       * 这些表面都坐在半透明列（base@α）之上，本层涂**差值**：
+       *   a = (F − α) / (1 − α)      F = 目标合成浓度
+       * 合成恰好收敛到 F，不会被连乘吃掉（旧版直涂 α 的教训）。
+       * 颜色同样做预补偿，否则透上来全是列的颜色（Mariana 各色太接近）。
+       */
+      const tier = glassTier(s)
+      const columnColor = surf.base || '#343D46'
+      const fogRatio = Math.max(0, Math.min(1, parsePercent(s.glassFog, 0, 40, 16) / 40))
+      /* 浮层档：列 + float 基础增量 + fog 微调。卡片/气泡/输入卡共用。 */
+      const floatDelta = tier.float + fogRatio * tier.fogPer
+      /**
+       * 生成某个表面该涂的 rgba：差值浓度 + 颜色预补偿。
+       *
+       * @param {string} color - 该表面的语义色（不传则用列色）。
+       * @param {number} target - 目标合成浓度（0–1）。
+       * @returns {string} rgba(...) 字符串。
+       */
+      const surfaceFill = (color, target) => {
+        const a = glassDeltaAlpha(alpha, Math.min(1, target))
+        return hexToRgba(
+          glassSurfaceColor(columnColor, color || columnColor, alpha, glassComposite(alpha, a)), a)
+      }
       /* 🔧 2026-10-23（真机"一开等高线就卡"的元凶之一）：**背景层的 filter
        * 关掉了，但这两处 backdrop-filter 没关**。
        *
@@ -3188,8 +3015,8 @@ window.__ModuleLoader__.load({
        *
        * ⚠️ 不用 backdrop-filter / transform 来建上下文：
        * 它们会创建包含块，让容器内的 fixed 子元素位移（参考实现踩过）。 */
-      lines.push(g + '[class*="xz4KEq_scroll"],'
-        + g + '[class*="Dc7zOa_root"]{isolation:isolate !important}')
+      lines.push(g + '[data-conversation-scroll],'
+        + g + '[data-conversation-content]{isolation:isolate !important}')
 
       /* ══ 浮层与输入栏：靠「模糊」挡住背后的文字，不靠涂死 ══════════
        *
@@ -3257,13 +3084,6 @@ window.__ModuleLoader__.load({
        * "看不见"（1% 以下在深色底上几乎无感）。8 是个平衡点：
        * 子层 1%，合成 8.92%，肉眼与单层一致。
        */
-      const hazeThin = haze > 0 ? haze / 8 : 0
-      const hazeLayerThin = hazeThin > 0
-        ? 'linear-gradient(to bottom,'
-          + 'rgba(255, 255, 255, ' + (hazeThin).toFixed(3) + ') 0%,'
-          + 'rgba(255, 255, 255, ' + (hazeThin * 0.35).toFixed(3) + ') 40%,'
-          + 'rgba(255, 255, 255, 0) 100%)'
-        : 'none'
 
       /* ══ 玻璃的「边缘三件套」══════════════════════════════════════
        *
@@ -3282,30 +3102,13 @@ window.__ModuleLoader__.load({
         '0 10px 32px -10px rgba(0, 0, 0, 0.18)',
       ].join(',')
 
-      /* 白雾 + 阴影 + 描边，合成一段可复用的声明串（给浮层/卡片用）。
+      /* 白雾 + 阴影 + 描边，合成一段可复用的声明串（只给**玻璃处**用：
+       * 对话框/菜单/无 role 浮层。卡片、代码块、输入卡已改为实色，不用这套）。
        * 🔧 ：末层补一圈**透明**的 3px 外环占位 —— 输入卡聚焦态会把它
        * 点亮成淡蓝环；层数一致浏览器才能逐层插值（参考插件实测：
        * 层数不一致时聚焦是"跳变"而不是"渐显"）。多一层透明阴影零成本。 */
       const glassShadow5 = glassShadow + ',0 0 0 3px rgba(120, 150, 255, 0)'
-      /* ⚠️ 白雾（hazeLayer）只能叠**一次**。
-       *
-       * 2026-10-24 用户报「代码预览的白雾比其他地方重很多」。
-       * 原因是嵌套：代码块（`.md-code-block` / `[data-code-preview]`）
-       * 嵌在卡片或列里，而两者都拿到了 glassSurface —— 白雾叠了两层，
-       * 8% + 8% 合成约 15.4%，视觉上就是"更白更闷"。
-       *
-       * 现在分两个版本：
-       *   · glassSurface      —— 带白雾，给**最外层**表面用（列/卡片/弹层/浮层）
-       *   · glassSurfaceFlat  —— 不带白雾，给**嵌套在别的玻璃里**的表面用
-       *                          （代码块、pre、行内 code）
-       * 描边和阴影两者都保留：那是边缘质感，叠两层不会变脏。 */
       const glassSurface = 'background-image:' + hazeLayer + ' !important;'
-        + 'box-shadow:' + glassShadow5 + ' !important;'
-        + 'border:0.5px solid rgba(' + edgeLight + ', 0.10) !important'
-      /* 嵌套层用**薄**白雾（haze/3），不是没有 ——
-       * 给 0 会让代码块看起来「白雾消失了」（用户实测反馈），
-       * 给满会叠成两倍。1/3 让合成浓度落在 10% 左右，接近别处的观感。 */
-      const glassSurfaceFlat = 'background-image:' + hazeLayerThin + ' !important;'
         + 'box-shadow:' + glassShadow5 + ' !important;'
         + 'border:0.5px solid rgba(' + edgeLight + ', 0.10) !important'
 
@@ -3365,6 +3168,15 @@ window.__ModuleLoader__.load({
           + glassSurface + ';'
           + frostedFilter
           + 'isolation:isolate !important}')
+        /* tooltip：同样浮在活文字上，所以**半透明 + 模糊必须成对**。
+         * 它走 `--dsw-alias-tooltip-bg` 令牌（上面已给半透明），
+         * 这里补元素级的背景与模糊，覆盖不读令牌的实现。 */
+        lines.push(g + '[role="tooltip"],'
+          + g + '[data-tooltip-content]{'
+          + 'background-color:' + hexToRgba(
+            glassSurfaceColor(surf.base || overlayColor, overlayColor, alpha, glassComposite(alpha, menuAlpha)),
+            menuAlpha) + ' !important;'
+          + frostedFilter + '}')
       }
 
       /* ══ 输入区由**两部分**组成，必须分开处理 ══════════════════════
@@ -3389,21 +3201,23 @@ window.__ModuleLoader__.load({
        *          而这个覆盖由卡片本身承担）；同时保留强模糊糊掉背后正文。
        *   · 卡片 → 半透明玻璃（和周围一致），它才是"输入框"的那块板。
        */
-      const seatColor = surf.base || (isDark ? '#343D46' : '#FFFFFF')
-      /* 🔧 ④（2026-10-22，对齐 dsh-acrylic-light）：输入区从「强模糊挡字」
-       * 换成「硬裁」—— JS 把 seat 抬成滚动容器的 flex 兄弟（见 syncSeatLift），
-       * 聊天内容滚到底就硬断在输入卡上沿，**背后根本没有文字**，
-       * 所以这里不再需要 frostedFilter。seat 保持透明 + flex:none
-       * （被参考插件实测：absolute 会脱离 flex 流导致裁切失效）。 */
-      lines.push(g + '[class*="Dc7zOa_composerSeat"],'
-        + g + '[data-composer-seat]{'
+      /* 座 = **完全透明**，不涂色、不加任何 backdrop-filter。
+       *
+       * 它不需要自己挡正文：seat lift 把座位抬成 scroll 的 flex 兄弟之后，
+       * 正文物理断在输入卡上沿，座背后**本来就没有文字**。
+       * 这也是它和「透明 + 强模糊」旧方案的本质区别 —— 那个模糊会把背后的
+       * 滚动正文糊成一团灰雾（看起来像一条深色带，玻璃感消失）。
+       *
+       * ⚠️ 不要给座加 backdrop-filter，也不要铺底色：
+       *   · 加模糊 → 灰雾带（前提是硬裁失效时才会看到，但别指望它兜底）；
+       *   · 铺底色 → 一圈死板色带，且座的 isolation 会把 composer 弹出层压下去。
+       */
+      lines.push(g + '[data-composer-seat]{'
         + 'background:transparent !important;'
         + 'background-image:none !important;'
         + 'flex:none !important;'
         + 'isolation:isolate !important}')
-      /* 裁切的布局前提：content 容器 relative、seat 是它的直接 flex 子。
-       * （liftSeat 把 seat 插到 scrollBody 之后，flex column 自动把
-       *  scrollBody 压缩到 seat 上沿 —— 真正的硬裁。） */
+      /* 硬裁的布局前提：content 容器 relative、seat 是它的直接 flex 子。 */
       lines.push(g + '[data-conversation-content]{position:relative !important}')
 
       /* 🔧 2026-10-22（借鉴 dsh-theme-endfield 的 glass.md）：这里曾有一条
@@ -3444,52 +3258,39 @@ window.__ModuleLoader__.load({
        *   [data-code-preview]       侧栏文档预览里的代码块
        *   [data-code-block-content] 内容区（侧栏）
        * 另外保留 data-code-wrap 作为补充（换行开启时也会命中，不冲突）。 */
-      /* 🔧 2026-10-22（借鉴 dsh-theme-endfield 的 glass.md 教训）：**不加**
-       * backdrop-filter。我们的模糊只做一次、做在壁纸层上 —— 代码块背后的
-       * 东西本来就是糊好的图，再糊一遍是对已模糊像素的纯浪费（GPU），
-       * 而且 backdrop-filter 会让元素成为 fixed 后代的包含块（上游实测：
-       * 输入卡加模糊后，fixed 定位的 tooltip 坐标解析错乱 + ResizeObserver
-       * 循环重测 → 布局抖动）。白雾/描边/阴影三件套留下，那才是"材质感"。 */
-      /* ⚠️ 用 glassSurfaceFlat（无白雾）：代码块嵌在卡片/列里，
-       * 父层已经叠过白雾了，这里再叠一次会变成两倍浓度
-       * （用户报「代码预览白雾特别重」）。 */
-      lines.push(
-        g + '.md-code-block,'
+      /* 2026-11：代码块回到**半透明**（但不加 backdrop-filter）。
+       *
+       * 背后是已经糊好的壁纸层，所以不必再糊一次 —— 半透明 + 白雾/描边
+       * 就是玻璃感本身。浓度用「代码块档」（比卡片实一档），保证代码能读。
+       * 差值 + 预补偿见函数开头的 surfaceFill。 */
+      lines.push(g + '.md-code-block,'
         + g + '[data-code-wrap],'
         + g + '[data-code-block-content],'
         + g + '[data-code-block-banner],'
         + g + '[data-code-preview]{'
-        + glassSurfaceFlat + '}')
-      /* ══ pre 与 pre code 的底色：半透明代码色（2026-10-22 重写）════
+        + 'background-color:' + surfaceFill(codeSurface, alpha + tier.code) + ' !important}')
+      /* ══ pre 与 pre code 的底色（2026-11：半透明，代码块档）══════════
        *
-       * 旧版把 `pre / pre code / p code / li code / td code` 一律清成
-       * transparent !important，依据是探针里 pre 铺着 rgba(46,54,63,0.85) 的
-       * 「宿主实色」。**逐条查宿主 CSS 后确认那是误判**：宿主没有给 pre 铺
-       * 这个色的规则 —— 0.85 来自旧浓度公式把代码块浓度夹到上限，经
-       * `--shiki-background`（Shiki 写在 pre 的内联样式）生效。
+       * 宿主把代码底色写在 Shiki 的内联样式里（`--shiki-background`）；
+       * 这里用 !important 直接压过它，并保持与 .md-code-block 同档 ——
+       * 两条路径不同档会出现「横幅透、正文不透」的分层错位。
        *
-       * 一刀切清底的真实代价（用户报）：正文代码块**和预览代码块**都失去
-       * 底色，代码直接坐在列底色上 —— 比"不够玻璃"更糟的观感问题。
-       *
-       * 现在的分工：
-       *   · `pre` 铺半透明代码色，与令牌层共用 glassSolidAlpha 公式
-       *     （!important 压过宿主规则与 Shiki 内联 var 两条路径）；
-       *   · `pre code` 清透明 —— 块内不再叠第二层底；
-       *   · 行间 code **不再被碰**：它的两条底色来源（宿主
-       *     `_markdown :not(pre)>code` 的 --dsw-alias-markdown-inline-code、
-       *     细节表的 --dmt-md-code-bg）都在令牌层压成 rgba，淡底保留且变透。 */
-       /* ⚠️ 不能写 code:not(pre code) —— Selectors 3 的 :not() 只接受
-        * 简单选择器，不接受后代选择器。写了整条规则会被浏览器丢弃。
-        * 拆成独立规则：pre、pre code（行间 code 完全不碰，见上）。 */
+       * `pre code` 清透明：块内不再叠第二层底。 */
       lines.push(g + 'pre{'
-        + 'background-color:' + hexToRgba(
-          glassSurfaceColor(centerColor, codeSurface, alpha, glassComposite(alpha, glassSolidAlpha(alpha, s))),
-          glassSolidAlpha(alpha, s)) + ' !important}')
+        + 'background-color:' + surfaceFill(codeSurface, alpha + tier.code) + ' !important}')
       /* pre 里的 code 不再自铺一层（底色由 pre 承担，否则叠两次）。 */
       lines.push(g + 'pre code{'
         + 'background:transparent !important;'
         + 'background-color:transparent !important;'
         + 'background-image:none !important}')
+      /* 行内代码：半透明淡底。它直接坐在正文列上（比卡片更靠下），
+       * 所以浓度再低一档 —— 能分辨出「这是代码」就够，不要压出深色块。
+       * 元素级声明：宿主的两条来源（`--dsw-alias-markdown-inline-code` 与
+       * 插件 markdown 表的 `--dmt-md-code-bg`）都用 !important 压过去。 */
+      lines.push(g + ':not(pre) > code{'
+        + 'background-color:'
+        + surfaceFill(surf.bubble || surf.layer1 || surf.base, alpha + 0.10)
+        + ' !important}')
       /* 行间 code：**不清底**（2026-10-22 修正）。旧版把 p/li/td code 一并
        * 清成 transparent !important，真机症状 = 正文与预览里的行内代码淡底消失。
        * 它的底色两条来源 —— 宿主 `_markdown :not(pre)>code` 的
@@ -3524,19 +3325,35 @@ window.__ModuleLoader__.load({
        * bubble 保留 `*=`：消息气泡的 token 带各自包的哈希
        * （cJsG2q_bubble / v1fjQa_bubble），哈希不该写死在这里；
        * 且实测宿主里不存在 bubbleXxx 形态的内部元素，无套娃风险。 */
-      const cardSelectors = [
-        'kuvljq_card',
-        'flL80G_file',
-        'KuQXFq_card',
-        'QSKnSa_card',
-        'KZf9OG_card',
-        'j_8BDW_card',
-      ].map((name) => g + '[class~="' + name + '"]')
+      /* 卡片选择器：**不再写死哈希**。
+       *
+       * 2026-11 实测：旧版那六个 `哈希_局部名`（kuvljq_card / flL80G_file /
+       * KuQXFq_card …）在当前宿主里**一个都不存在**，卡片规则整条空转 ——
+       * 这就是「卡牌没有玻璃」的直接原因。
+       *
+       * 现在用运行时检测到的类名（`detectCardTargets` 按变量名扫样式表，
+       * 哈希变了也能跟上），加 `[class*="bubble"]`（局部名子串，稳定）。
+       * 检测为空时（启动早期 / 懒加载样式表还没到）退回 `[class*="_card"]`
+       * 子串 —— 会多命中 cardHeader 之类的内部元素，但玻璃表每 250ms 重建，
+       * 检测到位后自动换成精确类名。 */
+      const detectedCardClasses = (Array.isArray(cardTargetsForSheet) ? cardTargetsForSheet : [])
+        .map((x) => (x && typeof x.defClass === 'string' ? x.defClass : ''))
+        .filter((c) => c !== '')
+      const cardSelectors = (detectedCardClasses.length > 0
+        ? detectedCardClasses.map((c) => g + '[class~="' + c + '"]')
+        /* `[class*="_card"]` 会顺带命中输入卡（`_card_xxxx_9` 同一个局部名），
+         * 而输入卡有 `data-composer-card` —— 排除掉。 */
+        : [g + '[class*="_card"]:not([data-composer-card])'])
         .concat([g + '[class*="bubble"]'])
         .join(',')
-      /* 🔧 同代码块：卡片不加 backdrop-filter（背后是已糊的壁纸层，再糊
-       * 是浪费；且上游实测 filter 的包含块副作用）。三件套照给。 */
-      lines.push(cardSelectors + '{' + glassSurface + '}')
+      /* 2026-11：卡片回到**半透明玻璃**（浮层档 + 边缘三件套）。
+       *
+       * 卡片浮在列（窗）之上，背后是糊好的壁纸 —— 半透明透出的就是玻璃。
+       * 加白雾/描边/阴影，让它看起来是一块"板"而不是一片色。 */
+      lines.push(cardSelectors + '{'
+        + 'background-color:' + surfaceFill(surf.layer2 || surf.base, alpha + floatDelta)
+        + ' !important;'
+        + glassSurface + '}')
 
       /* 输入栏卡片与 dock 跟随座的颜色，不再单独涂死。 */
       /* ══ 输入区：玻璃放在**卡片**上，不是放在整条底栏上 ═══════════════
@@ -3555,50 +3372,45 @@ window.__ModuleLoader__.load({
        * 这样玻璃的形状就是输入框的形状。
        */
 
+      /* ══ 输入区：宿主类名是 `hash_局部名`，哈希每次构建都变 ══════════
+       *
+       * 2026-11 实测：旧版写死的 `RlGAzG_card` / `Dc7zOa_composerSeat` /
+       * `xz4KEq_scroll` 在当前宿主里**一个都不存在**（新哈希是 GRgSLq /
+       * an3WzG / …），于是输入卡与内部容器的规则全部空转 ——
+       * 用户看到的「消息发送框没有玻璃」就是这里。
+       *
+       * 改用两种稳定标识：
+       *   ① 宿主写在 DOM 上的 data-* 属性（`data-composer-card` 等）
+       *   ② 局部名子串（`[class*="_composerStack"]`，前缀哈希变不影响）
+       */
+      const COMPOSER_CARD = '[data-composer-card]'
+
       /* 整条底栏（root / stack）：透明，不要底色也不要模糊。
-       * ⚠️ 曾把 [data-composer-seat] 也列在这里（backdrop-filter:none），
-       * 而座**就是** .Dc7zOa_composerSeat —— 宿主渲染时两个都给
-       * （`className: composerSeat, "data-composer-seat": ""` 同一元素）。
-       * 后插入的同特异性规则赢，于是上面那条「透明 + 强模糊」被这条撤掉，
-       * 座变纯透明 → 正文穿过输入区照样可读（真机 bug）。座只在上面单独处理。 */
-      lines.push(g + '[class*="RlGAzG_root"],'
-        + g + '[class*="Dc7zOa_composerStack"]{'
+       * ⚠️ 座（composerSeat）不在这里 —— 它自己有 `data-composer-seat`，
+       * 由上面那条「透明 + isolation」规则单独处理。 */
+      lines.push(g + '[class*="_composerStack"]{'
         + 'background:transparent !important;'
         + 'background-color:transparent !important;'
         + 'background-image:none !important;'
         + 'backdrop-filter:none !important;-webkit-backdrop-filter:none !important}')
 
-      /* 输入卡片：玻璃铺在这里（形状=输入框）。
-       * 🔧 差值档 + 颜色预补偿（2026-10-22 二修）：
-       *   · 浓度：输入卡是列上的第 2 层，涂浮层差值（旧版直涂 α 连乘成实心）；
-       *   · 颜色：旧版拿 surf.base 当基色 → 合成后必然 = 正文背景色（用户报）。
-       *     输入卡的语义色是 input-major 令牌（宿主给它的中性底），Mariana 里
-        *     对应 bubble/hover 族（比 base 亮一档的"可输入面"）。
-        * 🔧 硬裁后输入卡不再需要任何 backdrop-filter（背后已无文字可糊，
-        *    更下面是已糊的壁纸层）—— 见下方 2026-10-22 的包含块教训。 */
+      /* 输入卡片：玻璃铺在这里（形状 = 输入框）。
+       *
+       * 浓度：浮层档 + 0.03（读字补偿）；颜色：input-major 语义色，
+       * 经差值 + 预补偿，穿过后仍还原成它自己而不是列色。
+       * 不加 backdrop-filter：会让卡片成为 fixed 后代的包含块
+       * （上游踩过 tooltip 坐标错乱），玻璃感由背景层的预糊提供。 */
       const inputColor = surf.bubble || surf.hover || surf.layer1 || surf.base
-      const inputFogRatio = Math.max(0, Math.min(1, parsePercent(s.glassFog, 0, 40, 16) / 40))
-      /* 🔧 2026-10-23：输入卡浓度可独立调（glassComposerBlur 字段在我们这里
-       * 管的是浓度，不是模糊 —— 原因见 glassComposerBlurPx 的注释：
-       * 我们做了硬裁，卡片背后没有文字可糊）。 */
-      const inputAlpha = glassComposerAlpha(s, glassFloatAlpha(alpha, inputFogRatio, s))
-      /* 🔧 2026-10-22（dsh-theme-endfield 的 glass.md 实测教训，正是这张卡）：
-       * **不加 backdrop-filter** —— filter 让卡片成为 fixed 后代的包含块，
-       * 上游因此踩了"发送按钮 tooltip 坐标错乱 + ResizeObserver 抖动"。
-       * 我们探针查过本宿主 tooltip 走 portal 挂 body（暂时没踩），但卡片
-       * 背后本就没有可糊的东西（硬裁后文字断在卡外、更下面是已糊的壁纸），
-       * 这层 filter 只剩风险没有收益 —— 删。 */
-      lines.push(g + '[class*="RlGAzG_card"]{'
-        + 'background-color:' + hexToRgba(
-          glassSurfaceColor(seatColor, inputColor, alpha, glassComposite(alpha, inputAlpha)),
-          inputAlpha) + ' !important;'
+      lines.push(g + COMPOSER_CARD + '{'
+        + 'background-color:' + surfaceFill(inputColor, alpha + floatDelta + 0.03)
+        + ' !important;'
         + glassSurface + ';'
         + 'isolation:isolate !important}')
 
       /* ══ ②（对齐参考插件）输入卡聚焦态：描边亮一档 + 一圈极淡外环。
        * ⚠️ 阴影层数与静置态必须一致（4 层 + 外环 = 5 层，静置也要 5 层，
        * 最后一层透明）—— 否则浏览器无法逐层插值，聚焦是"跳变"不是"渐显"。 */
-      lines.push(g + '[class*="RlGAzG_card"]:focus-within{'
+      lines.push(g + COMPOSER_CARD + ':focus-within{'
         + 'box-shadow:' + [
           'inset 0 1px 0 rgba(' + edgeLight + ', 0.22)',
           'inset 0 -1px 0 rgba(' + edgeLight + ', 0.08)',
@@ -3608,7 +3420,7 @@ window.__ModuleLoader__.load({
         ].join(',') + ' !important;'
         + 'transition:box-shadow 220ms cubic-bezier(.22,1,.36,1) !important}')
       /* 静置态补第 5 层（透明外环），保证与聚焦态逐层插值。 */
-      lines.push(g + '[class*="RlGAzG_card"]{'
+      lines.push(g + COMPOSER_CARD + '{'
         + 'box-shadow:' + [
           'inset 0 1px 0 rgba(' + edgeLight + ', 0.16)',
           'inset 0 -1px 0 rgba(' + edgeLight + ', 0.06)',
@@ -3617,24 +3429,20 @@ window.__ModuleLoader__.load({
           '0 0 0 3px rgba(120, 150, 255, 0)',
         ].join(',') + ' !important}')
 
-      /* 卡片内层：全透明（否则会在玻璃上再叠一层）。 */
-      lines.push(g + '[class*="RlGAzG_input"],'
-        + g + '[class*="RlGAzG_grow"],'
-        + g + '[class*="RlGAzG_scroll"],'
-        + g + '[class*="RlGAzG_dock"],'
-        + g + '[class*="RlGAzG_hero"],'
-        + g + '[class*="RlGAzG_accessory"],'
-        + g + '[class*="RlGAzG_tools"]{'
+      /* 卡片内层：全透明（否则会在玻璃上再叠一层）。
+       * 这两个是宿主写明的 data 属性；其余内部容器本身就没有底色。 */
+      lines.push(g + '[data-composer-input],'
+        + g + '[data-input-scroll]{'
         + 'background:transparent !important;'
         + 'background-color:transparent !important;'
         + 'background-image:none !important;'
         + 'backdrop-filter:none !important;-webkit-backdrop-filter:none !important}')
 
       /* ④ 主内容区内部容器：清透明，否则会把三列的 alpha 又盖回实色。
-       *    ⚠️ **不含 composerSeat** —— 它在上面单独处理了。 */
-      lines.push(g + '[class*="Dc7zOa_root"],'
-        + g + '[class*="xz4KEq_root"],' + g + '[class*="xz4KEq_frame"],'
-        + g + '[class*="xz4KEq_scroll"]{background:transparent !important;'
+       * 用宿主的 data 属性（`data-conversation-*`）而不是哈希类名。 */
+      lines.push(g + '[data-conversation-content],'
+        + g + '[data-conversation-scroll],'
+        + g + '[data-conversation-region]{background:transparent !important;'
         + 'background-image:none !important}')
 
       /* ④b **整窗玻璃的关键**：把「所有表面令牌」也换成半透明。
@@ -3752,29 +3560,17 @@ window.__ModuleLoader__.load({
        *
        * 顺带解决 ❺：用户挑了「文件卡片颜色」(cardColor) 时，玻璃以它为
        * 基色派生 rgba —— 不再像以前那样被 body 级令牌无声覆盖。 */
-      const cardFogRatio = Math.max(0, Math.min(1, fog / 0.4))
-      /* 🔧 2026-10-23：文件预览/改动卡片有独立浓度（glassPreviewOpacity）。
-       * 这几处要读 diff，用户把表面浓度拉低看壁纸时它们会一起糊掉；
-       * 为了看清它们去拉高表面浓度，又会把整个界面一起变实 —— 两个需求打架。
-       * 给了独立值就直接用它，否则走原来的浮层档。 */
-      const previewOverride = glassPreviewAlpha(s)
-      const cardFillA = previewOverride === null
-        ? glassFloatAlpha(alpha, cardFogRatio, s)
-        : glassDeltaAlpha(alpha, previewOverride)
-      const cardHoverA = glassDeltaAlpha(alpha, Math.min(1,
-        (previewOverride === null
-          ? glassFloatTarget(alpha, cardFogRatio, s)
-          : previewOverride) + 0.05))
+      /* 2026-11：卡片填充变量改为**实色**（`cardColor` 设置仍然生效）。
+       *
+       * 这些变量声明在卡片元素自己的哈希类上，是卡片底色的唯一来源。
+       * 半透明在这里没有模糊兜底 —— 卡片背后是列（窗）和正文，
+       * 透出来就是字压字。悬停色沿用「朝白提亮一档」的宿主语义。 */
       const cardBase = HEX_PATTERN.test(String(s.cardColor || ''))
         ? s.cardColor
         : (surf.layer2 || surf.base)
       const cardHoverBase = HEX_PATTERN.test(String(s.cardColor || ''))
         ? lightenHex(s.cardColor, 0.12)
         : (surf.layer3 || surf.layer2 || surf.base)
-      /* 预补偿：卡片涂在列（base@α）之上，不补偿合成后全是 base 味。 */
-      const cardColumn = surf.base || cardBase
-      const cardFillAdj = glassSurfaceColor(cardColumn, cardBase, alpha, glassComposite(alpha, cardFillA))
-      const cardHoverAdj = glassSurfaceColor(cardColumn, cardHoverBase, alpha, glassComposite(alpha, cardHoverA))
       const sheetTargets = Array.isArray(cardTargetsForSheet) ? cardTargetsForSheet : []
       for (const target of sheetTargets) {
         if (!target || typeof target.defClass !== 'string' || target.defClass === '') continue
@@ -3783,8 +3579,9 @@ window.__ModuleLoader__.load({
           ? target.hoverVar
           : target.varName + '-hover'
         lines.push(g + '.' + target.defClass + '{'
-          + target.varName + ':' + hexToRgba(cardFillAdj, cardFillA) + ' !important;'
-          + hoverVar + ':' + hexToRgba(cardHoverAdj, cardHoverA) + ' !important}')
+          + target.varName + ':' + surfaceFill(cardBase, alpha + floatDelta) + ' !important;'
+          + hoverVar + ':' + surfaceFill(cardHoverBase, alpha + floatDelta + tier.hover)
+          + ' !important}')
       }
 
       /* ⑥b 无 role 的瞬态浮层：默认也要跟玻璃走（2026-10-24 用户报 bug）。
@@ -3946,6 +3743,7 @@ window.__ModuleLoader__.load({
         }
       }
 
+
       /* ⑦ 浮层改实心（2026-10-23 第三轮，默认关）。
        *
        * ## 为什么需要单独一条
@@ -4087,34 +3885,79 @@ window.__ModuleLoader__.load({
     /** 玻璃样式表元素。 */
     let glassEl = null
 
-    /* ══ 输入栏硬裁（④，移植 dsh-acrylic-light 的 liftSeat 方案）══════
+    /* ══ 输入栏硬裁（seat lift）：恢复，且只在「会话已挂载」后生效 ══════
      *
-     * 原理：宿主结构是 body[data-conversation-content] > scrollBody + seat
-     * （seat 本来就在 scrollBody **里面**：children=[Views, composerSeat]）。
-     * 把 seat 抬成 scrollBody 的 flex 兄弟后，flex column 自动把 scrollBody
-     * 压缩到 seat 上沿 —— 聊天文字滚动时**硬断在输入卡上沿**，不会钻到
-     * 输入区背后。这替代了「透明 + 强模糊糊字」方案（用户选定）。
+     * 原理：宿主结构是 `[data-conversation-content]` > `[data-conversation-scroll]`
+     * + seat（seat 本来就在 scroll **里面**：children=[Views, composerSeat]）。
+     * 把 seat 抬成 scroll 的 flex 兄弟后，flex column 自动把 scroll 压缩到
+     * seat 上沿 —— 聊天文字物理断在输入卡上沿，**背后没有正文**，
+     * 座位因此可以是纯透明的（不再是"透明靠模糊糊字"或"铺一层实色带"）。
      *
-     * ⚠️ 风险与防护（参考插件的实测教训，全部照搬）：
-     *   · seat 是 React 托管节点 —— 初次移动必须推迟到首屏稳定（900ms），
-     *     否则冷启动 reconciliation 中途搬 DOM → 主面板空白（它真崩过）；
-     *   · 移动后 React 可能搬回去 —— MutationObserver 观察 **body**
-     *     （不是具体节点：切会话/页面时子树整体重建，挂旧节点的 observer
-     *     会永远失联），250ms 防抖回抬；
-     *   · 不能给 seat 设 position:absolute —— 会脱离 flex 流，裁切失效；
-     *   · 玻璃关闭/卸载时 restoreSeat 搬回去，不留结构改动。
+     * ══ 这个 bug 的真因，和它们为什么都失败过 ══
+     *
+     * seat 是 **React 托管节点**。宿主启动时有一次「无会话空壳 → 恢复出的
+     * 第一个会话」的 **adoption**（`useMaybeIncarnation`：identity 保持、
+     * DOM 不重建）。那次渲染会把 Views 作为 seat 的**前一个兄弟**插进去：
+     *
+     *     scrollBody.insertBefore(viewsNode, seatNode)
+     *
+     * 如果此时 seat 已被搬走 → NotFoundError → commit 失败 → 会话正文空白
+     * （必须切一次会话才恢复），严重时 React 树再也提交不了（整页冻结）。
+     *
+     * 之前所有尝试（250ms 节流 / 600ms+1500ms 防抖）都在调**时机**，所以
+     * 全都失败：问题不是"哪一帧搬"，而是「**只要在 adoption 之前搬过，就一定崩**」。
+     *
+     * ══ 正确的修法：**不消除硬裁，而是让它等 adoption 过去** ══
+     *
+     *   · 判据不靠时间，靠状态：`[data-conversation-session]` 属性存在且非空
+     *     **并且** scroll 里已经有 Views（`[data-slot]` 子节点）。
+     *     adoption 之前这条恒不成立 → 一次也不碰 DOM；
+     *     adoption 已经完成 → React 不会再有"往 scroll 里插前兄弟"的提交。
+     *   · 再加一层保险：搬之前确认 scroll 的直接子节点里有 non-seat 的子元素。
+     *   · React 若在别处把节点搬回去（切会话整体重建），observer 会重新评估；
+     *     切会话时新 scroll 里立刻就有 Views → 同样满足判据。
+     *   · 玻璃关闭/卸载：搬回去，结构零残留。
      */
     let seatObserver = null
     let seatLiftTimer = null
-    let seatBootGuarded = false
-    let seatBootTimer = null
+
+    /** 这一轮的 scroll 是否已经"装载完毕"（可以安全搬 seat）。 */
+    function seatSettled(host) {
+      const scroll = host.querySelector('[data-conversation-scroll]')
+      if (scroll === null || scroll === undefined) return false
+      /* ① 会话 id 必须已经定下来（空壳阶段是缺省属性 / 空串）。 */
+      const session = host.getAttribute('data-conversation-session')
+      if (typeof session !== 'string' || session === '') return false
+      /* ② scroll 里必须已经有 Views（adoption 的那次插入已完成）。
+         判据用「存在非 seat 的直接子元素」，不依赖具体 data-slot 命名 ——
+         宿主换标记也不会失效。 */
+      const kids = scroll.children
+      if (kids === undefined || kids === null) return false
+      for (let i = 0; i < kids.length; i += 1) {
+        const kid = kids[i]
+        if (kid === null || kid === undefined) continue
+        if (kid.hasAttribute && kid.hasAttribute('data-composer-seat')) continue
+        return true /* 出现了非 seat 的兄弟 → Views 已挂好 */
+      }
+      return false
+    }
 
     function liftOneSeat(host) {
-      const seat = host.querySelector('[data-conversation-content] [data-composer-seat], [data-composer-seat]')
       const scroll = host.querySelector('[data-conversation-scroll]')
-      if (seat === null || scroll === null || scroll === seat) return false
-      if (seat.parentElement === host) return true /* 已在正确位置 */
-      scroll.insertAdjacentElement('afterend', seat)
+      if (scroll === null || scroll === undefined) return false
+      const seat = scroll.querySelector('[data-composer-seat]')
+      if (seat === null || seat === undefined) return false
+      /* 已经搬好了（React 没动它）→ 幂等返回。 */
+      if (seat.parentElement === host) return true
+      /* 只从 scroll 内部搬 —— 若 seat 不在 scroll 里说明结构已变，别碰。 */
+      if (seat.parentElement !== scroll) return false
+      /* ⚠️ 关键守卫：装载完毕之前一次都不搬（否则 adoption 崩会话）。 */
+      if (!seatSettled(host)) return false
+      try {
+        scroll.insertAdjacentElement('afterend', seat)
+      } catch {
+        return false
+      }
       return true
     }
 
@@ -4131,11 +3974,8 @@ window.__ModuleLoader__.load({
       return touched
     }
 
-    /* 节流 250ms（原始设计，2026-10-27 回退确认）：
-     * 10-24 曾改成防抖（理由：抬升落在 React commit 中间会崩会话），
-     * 真机证伪 —— 重启后会话加载失败与抬升时机无关，防抖反而引入
-     * 「空窗期正文穿过输入框」的新问题，且垫底方案又受浓度设置支配。
-     * 全部回退到节流 + 无标记 + 无垫底的原始形态。 */
+    /* 节流 250ms：React 一次提交可能带来大量 DOM 变动，合并成一次评估。
+     * （外部表现与原始设计一致；真正的修复在 seatSettled 判据里。） */
     function scheduleSeatLift() {
       if (seatLiftTimer !== null) return
       seatLiftTimer = setTimeout(() => {
@@ -4183,30 +4023,14 @@ window.__ModuleLoader__.load({
         try { clearTimeout(seatLiftTimer) } catch { /* 无 timer */ }
         seatLiftTimer = null
       }
-      if (seatBootTimer !== null) {
-        try { clearTimeout(seatBootTimer) } catch { /* 无 timer */ }
-        seatBootTimer = null
-      }
     }
 
-    /** 玻璃开 → 确保裁切在跑；玻璃关 → 撤销结构改动。由 syncGlassSheet 调用。 */
+    /** 玻璃开 → 挂 observer + 评估一次；玻璃关 → 撤销结构改动。 */
     function syncSeatLift(on) {
       if (typeof document === 'undefined') return
       if (!on) {
         stopSeatLift()
         restoreSeats()
-        return
-      }
-      if (!seatBootGuarded) {
-        /* 冷启动保护：首屏 900ms 内不碰 React 的树（参考插件实测：
-           初次渲染期间热移动 → 主面板空白）。 */
-        seatBootGuarded = true
-        seatBootTimer = setTimeout(() => {
-          seatBootTimer = null
-          try { liftSeats() } catch { /* 下一轮 observer 驱动 */ }
-          startSeatObserver()
-        }, 900)
-        if (seatBootTimer && typeof seatBootTimer.unref === 'function') seatBootTimer.unref()
         return
       }
       startSeatObserver()
@@ -4324,7 +4148,7 @@ window.__ModuleLoader__.load({
           glassEl = null
         }
         diag.glass = 'off'
-        /* 玻璃关 → 撤销输入栏硬裁（seat 搬回滚动容器内，结构零改动残留）。 */
+        /* 玻璃关 → 撤销输入栏硬裁（seat 搬回滚动容器内，结构零残留）。 */
         syncSeatLift(false)
         return
       }
@@ -4341,7 +4165,8 @@ window.__ModuleLoader__.load({
         note('install glass sheet', error)
         diag.glass = 'error'
       }
-      /* 玻璃开 → 启动输入栏硬裁（首屏 900ms 保护后抬 seat + 挂 observer）。 */
+      /* 玻璃开 → 挂 observer 并评估一次；adoption 之前 seatSettled 恒 false，
+         所以这一步在这个阶段不会碰 React 的树（这是修 bug 的关键）。 */
       syncSeatLift(true)
     }
 
@@ -6391,7 +6216,7 @@ window.__ModuleLoader__.load({
 
       /* ① 不规则圆角（数值：它的 textarea/dialog/menu/treeitem 那几组）。
        *    只点名已知表面，不全树扫。 */
-      lines.push(p + '[class*="RlGAzG_card"]{'
+      lines.push(p + '[data-composer-card]{'
         + 'border-radius:20px 23px 19px 22px !important}')
       lines.push(p + '[role="dialog"]{'
         + 'border-radius:24px 27px 22px 25px !important}')
@@ -6418,16 +6243,16 @@ window.__ModuleLoader__.load({
        *    不叠加 —— 造型只管圆角，影子让位给玻璃（避免双重阴影打架）。
        *    两个条件都写在 html 上（shape 开 且 glass 关）—— 每条规则
        *    都必须带 shape 总闸，这是"关掉零残留"不变量的一部分。 */
-      lines.push('html[' + SHAPE_ATTR + ']:not([' + GLASS_ATTR + ']) [class*="RlGAzG_card"],'
+      lines.push('html[' + SHAPE_ATTR + ']:not([' + GLASS_ATTR + ']) [data-composer-card],'
         + 'html[' + SHAPE_ATTR + ']:not([' + GLASS_ATTR + ']) [role="dialog"]{'
         + 'box-shadow:' + paperShadow + ' !important}')
 
       /* ③ 悬停/聚焦微抬。transform 是合成层动画，代价可忽略。 */
       lines.push(p + 'button:hover:not(:disabled){transform:translateY(-1px)}')
-      lines.push(p + '[class*="RlGAzG_card"]:focus-within{'
+      lines.push(p + '[data-composer-card]:focus-within{'
         + 'transform:translateY(-1px)}')
       lines.push(p + 'button,'
-        + p + '[class*="RlGAzG_card"]{'
+        + p + '[data-composer-card]{'
         + 'transition:transform 130ms ease, box-shadow 220ms ease, border-color 130ms ease}')
 
       /* ④ 侧栏分界线：它的做法是九宫格画片右缘；我们用纯渐变 ——
@@ -7738,6 +7563,7 @@ function makeColorizer(scheme) {
       return detectTargetsFor(FLOAT_TARGETS).map((entry) => entry.defClass)
     }
 
+
     /**
      * 生成正文高亮样式表。
      *
@@ -8399,34 +8225,162 @@ function makeColorizer(scheme) {
     /** 观察器与合帧定时器（代码块是滚动时才渲染的）。 */
     let latexObserver = null
     let latexRescanTimer = null
+    /* ══ 2026-11-02：把「重扫」从"每 50ms 全量重渲染"改成"按脏块重渲染" ══
+     *
+     * ## 真机症状（本次修的 bug 2）
+     *
+     * 「页面突然卡死，大部分地方冻结，只有一小块地方还能动」。
+     *
+     * ## 原来的执行链（全部在主线程上）
+     *
+     *   body 任意 childList 变动（流式输出时每帧都有）
+     *     → 观察器 → 50ms 合帧定时器（**每次都在上一次任务结束后重新武装**）
+     *     → syncLatexSheet()
+     *        → document.querySelectorAll('pre.shiki')     ← 全文档扫
+     *        → 每个块 texSourceOf()（读 textContent）      ← 全文档文本
+     *        → 命中的块 syncTexLayer() → renderTexHtml()   ← 整块重新分词+着色
+     *                                      → layer.innerHTML = html
+     *
+     * 实测成本（node v24 / V8，tools/bench-hotpath.mjs）：
+     *
+     *   2.3 KB LaTeX  →  9.4 ms，输出 53 KB / 1.3k 个 span
+     *   28.7 KB       → 75.3 ms，输出 661 KB / 16,464 个 span（23 倍膨胀）
+     *
+     * 流式输出一段带 ```latex 的报告时，50ms 定时器一结束就被新的 DOM
+     * 变动重新武装 → 占空比接近 100%，单个任务可达数秒（60–100 KB 的块），
+     * 而且**成本随流式长度超线性增长**（每次新增几个字符都重渲整块）。
+     * 主线程占满后：输入、点击、React 渲染全部排队（"页面冻结"），
+     * 只有合成器驱动的东西还在动（等高线 canvas 由 worker 画、
+     * transform/opacity 动画、原生滚动）—— 正是"只有一小块地方能动"。
+     *
+     * ## 三条修正
+     *
+     * 1. **脏块集合**：观察器把每条记录的 target 与新增节点映射到
+     *    `closest('pre.shiki')`，只为这些块重渲染。全文档扫描只在
+     *    「设置变了 / 启用状态变了」这类整体性变化时做（bypassDirty）。
+     * 2. **自适应合帧**：压力越大等待越久（50 → 120 → 250ms），
+     *    把 100% 占空比压到可控区间，而不是"任务完就立刻再来一个"。
+     * 3. **单块体积上限**：超过 `MAX_TEX_BLOCK_CHARS` 的块直接交回宿主
+     *    Shiki 高亮（撤掉我们的层）。LaTeX 报告级代码块用我们的渲染器
+     *    本来也不划算 —— 那是"逐字读"的场景，Shiki 已经够用。
+     */
+    const MAX_TEX_BLOCK_CHARS = 48 * 1024
+    /* 自适应合帧的延迟档（压力 = 最近 1 秒内观察器回调的批次数）。 */
+    const LATEX_RESCAN_DELAYS = [50, 120, 250]
+    const LATEX_PRESSURE_WINDOW = 1000
+    const LATEX_PRESSURE_SAMPLES = [3, 6]
+    let latexPressureAt = 0
+    let latexPressureCount = 0
+
+    /* 合帧后要处理的块（Set 去重：一次变动可能来自同一个块的多个记录）。 */
+    let latexDirtyBlocks = null
+
+    /**
+     * 把一条 DOM 变动记录映射成受影响的 `pre.shiki` 块。
+     * @param {MutationRecord} record - 观察器记录。
+     * @param {Set<Element>} into - 收集目标。
+     */
+    function collectDirtyTexBlocks(record, into) {
+      const target = record.target
+      if (target === undefined || target === null) return
+      const nodeOf = (n) => {
+        if (n === null || n === undefined) return null
+        if (typeof n.nodeType !== 'number') return null
+        /* 元素节点自己可能是 pre.shiki 或其后代 → 用 closest 往上找。
+           文本节点没有 closest，走 parentElement。 */
+        const el = n.nodeType === 1 ? n : n.parentElement
+        if (el === null || el === undefined) return null
+        if (typeof el.closest !== 'function') return null
+        return el.closest('pre.shiki')
+      }
+      const hit = nodeOf(target)
+      if (hit !== null) into.add(hit)
+      const added = record.addedNodes
+      if (added !== null && added !== undefined && typeof added.length === 'number') {
+        for (let i = 0; i < added.length; i += 1) {
+          const el = nodeOf(added[i])
+          if (el !== null) into.add(el)
+          /* 新增子树里可能已经有渲染好的 pre.shiki（宿主整块插入）。 */
+          const node = added[i]
+          if (node !== null && node !== undefined && node.nodeType === 1
+            && typeof node.querySelectorAll === 'function') {
+            let inner = null
+            try {
+              inner = node.querySelectorAll('pre.shiki')
+            } catch {
+              inner = null
+            }
+            if (inner !== null) {
+              for (let k = 0; k < inner.length; k += 1) into.add(inner[k])
+            }
+          }
+        }
+      }
+    }
 
     /**
      * 把 LaTeX 块的标记同步到 DOM，并维护覆盖样式表。
      *
      * 代码块是**动态渲染**的（滚动到旧消息才插进 DOM），所以不能只在设置变更时扫一遍；
      * 观察器会在 DOM 变化时合帧重扫。
+     *
+     * @param {Set<Element>|null} [dirty] - 需要处理的块集合；null = 全量扫描。
      */
-    function syncLatexSheet() {
+    function syncLatexSheet(dirty) {
       if (typeof document === 'undefined') return
       const wanted = state.enabled !== 'off' && shouldApply() && state.syntax !== 'off'
       if (wanted) ensureLatexObserver()
       else disposeLatexObserver()
 
+      /* ⚠️ 脏集路径只处理「观察器报告变动」的那些块。
+       *
+       * 全量扫描（querySelectorAll('pre.shiki') + 每块读 textContent）在
+       * 长会话里本身就有成本，而它原来**每 50ms 跑一次**。现在只有
+       * 「设置变更 / 启用状态变化」才走全量 —— 那些变化影响的是**每一个**
+       * 块的判定（比如关掉 syntax 就要撤掉所有层），必须全量。
+       *
+       * 脏集为空且不是全量：直接返回（不要白跑一次全文档扫描）。 */
+      const dirtySet = dirty !== undefined && dirty !== null ? dirty : null
+      if (dirtySet !== null && dirtySet.size === 0) return
+
       let blocks = []
-      try {
-        blocks = document.querySelectorAll('pre.shiki')
-      } catch {
-        blocks = []
+      if (dirtySet !== null) {
+        blocks = Array.from(dirtySet)
+      } else {
+        try {
+          blocks = document.querySelectorAll('pre.shiki')
+        } catch {
+          blocks = []
+        }
       }
-      let count = 0
+      /* 全量时 count 是「全文里的 LaTeX 块总数」；脏集时它只是
+       * 一个估计值（diag 给人看，不值得为它每帧全扫一遍）。
+       * `needSheet` = 本批里是否真的出现了需要覆盖样式表的块 ——
+       * 懒加载的 LaTeX 块第一次出现时，表可能还不存在。 */
+      let count = dirtySet === null ? 0 : (typeof diag.latex === 'number' ? diag.latex : 0)
+      let needSheet = false
       for (let i = 0; i < blocks.length; i += 1) {
         const pre = blocks[i]
         if (!pre || !pre.classList) continue
         const marked = pre.classList.contains(LATEX_BLOCK_CLASS)
         /* 判据用**宿主原本的文本**，不能算上我们自己的渲染层（否则文本翻倍） */
         const srcText = texSourceOf(pre)
+        /* 超大块：交回宿主 Shiki（见节头第 3 条）。渲染器在这里是负收益 ——
+         * 一次重渲几十毫秒、输出膨胀 20+ 倍，而用户读的是代码不是配色。 */
+        if (srcText.length > MAX_TEX_BLOCK_CHARS) {
+          if (marked) {
+            try {
+              pre.classList.remove(LATEX_BLOCK_CLASS)
+            } catch {
+              /* classList 不可用 */
+            }
+          }
+          disposeTexLayer(pre)
+          continue
+        }
         if (shouldRenderLatex(pre)) {
           count += 1
+          needSheet = true
           if (!marked) {
             try {
               pre.classList.add(LATEX_BLOCK_CLASS)
@@ -8439,7 +8393,9 @@ function makeColorizer(scheme) {
              「子元素数 + 文本长度」，重渲染后这两个数不变，于是永远跳过、
              样式补不回来。 */
           syncTexLayer(pre, srcText)
-        } else if (marked) {
+          continue
+        }
+        if (marked) {
           try {
             pre.classList.remove(LATEX_BLOCK_CLASS)
           } catch {
@@ -8448,9 +8404,9 @@ function makeColorizer(scheme) {
           disposeTexLayer(pre)
         }
       }
-      diag.latex = count
+      if (dirtySet === null) diag.latex = count
 
-      if (!wanted || count === 0) {
+      if (!wanted || (dirtySet === null ? count === 0 : !needSheet)) {
         if (latexEl !== null) {
           try {
             latexEl.remove()
@@ -8478,17 +8434,59 @@ function makeColorizer(scheme) {
     /**
      * 合帧重扫：DOM 一次变动可能带进很多节点，合并成一次。
      *
-     * 用 50ms 而不是更大的值：代码块「先无色 → Shiki 普通高亮 → 我们的 LaTeX 高亮」
-     * 这个三跳本身不可避免，但**我们这一跳的延迟要尽量小**。重扫本身很便宜
-     * （内容没变时 `syncTexLayer` 直接返回），短去抖不会带来负担。
+     * ## 为什么不再是固定 50ms（2026-11-02，bug 2 的第二个修正）
+     *
+     * 原注释说「重扫本身很便宜（内容没变时 syncTexLayer 直接返回）」——
+     * 那只覆盖了"内容没变"的情况。**流式输出时内容每帧都在变**，
+     * 于是每次合帧都是一次真实的全量重渲染（实测 28.7KB → 75ms）。
+     * 而定时器在任务结束后立刻被下一次 DOM 变动重新武装 → 占空比 ~100%。
+     *
+     * 现在按**观察器压力**自适应：最近 1 秒内的回调批次数越多，等待越久。
+     * 这不是"降低响应速度"，而是把「重渲染」从"每个动画帧一次"节流到
+     * 主线程真正吃得下的频率 —— 用户看到的是 LaTeX 块晚一两百毫秒上色，
+     * 而不是整页冻结。
+     *
+     * @param {MutationRecord[]} [records] - 观察器给的变动记录（可选）。
      */
-    function scheduleLatexRescan() {
+    function scheduleLatexRescan(records) {
+      /* 记账：这一批变动涉及哪些块。合帧期间连续多次调用会累积到同一个 Set。 */
+      if (records !== undefined && records !== null && typeof records.length === 'number') {
+        if (latexDirtyBlocks === null) latexDirtyBlocks = new Set()
+        for (let i = 0; i < records.length; i += 1) {
+          try {
+            collectDirtyTexBlocks(records[i], latexDirtyBlocks)
+          } catch {
+            /* 记录结构异常：这一条跳过 */
+          }
+        }
+      }
+      /* 压力采样（1 秒滑动窗口，只保留计数器，不保留时间戳数组）。 */
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now() : Date.now()
+      if (now - latexPressureAt > LATEX_PRESSURE_WINDOW) {
+        latexPressureAt = now
+        latexPressureCount = 0
+      }
+      latexPressureCount += 1
+
       if (latexRescanTimer !== null) return
       if (typeof setTimeout !== 'function') return
+      /* 压力 → 延迟档。0–2 批：50ms（原行为）；3–5 批：120ms；≥6：250ms。 */
+      const pressure = latexPressureCount
+      const tier = pressure >= LATEX_PRESSURE_SAMPLES[1] ? 2
+        : pressure >= LATEX_PRESSURE_SAMPLES[0] ? 1 : 0
+      const delay = LATEX_RESCAN_DELAYS[tier]
       latexRescanTimer = setTimeout(() => {
         latexRescanTimer = null
-        syncLatexSheet()
-      }, 50)
+        /* 取出并清空脏集：合帧窗口内累积的所有块一次性处理。 */
+        const dirty = latexDirtyBlocks
+        latexDirtyBlocks = null
+        try {
+          syncLatexSheet(dirty)
+        } catch {
+          /* DOM 变动中，下一批再来 */
+        }
+      }, delay)
       if (latexRescanTimer && typeof latexRescanTimer.unref === 'function') latexRescanTimer.unref()
     }
 
@@ -8497,7 +8495,8 @@ function makeColorizer(scheme) {
       if (typeof document === 'undefined' || typeof MutationObserver !== 'function') return
       if (latexObserver !== null) return
       try {
-        latexObserver = new MutationObserver(() => scheduleLatexRescan())
+        /* 🔧 传 records 进来：脏块路径靠它，不再每 50ms 全文档扫描一遍。 */
+        latexObserver = new MutationObserver((records) => scheduleLatexRescan(records))
         latexObserver.observe(document.body, { childList: true, subtree: true })
       } catch {
         latexObserver = null
@@ -8514,6 +8513,7 @@ function makeColorizer(scheme) {
         }
         latexObserver = null
       }
+      latexDirtyBlocks = null
       if (latexRescanTimer !== null) {
         try {
           clearTimeout(latexRescanTimer)
@@ -8885,6 +8885,8 @@ function makeColorizer(scheme) {
       syncMarkdownSheet()
       syncRowSheet()
       syncCardSheet()
+      /* 设置变更 → 全量扫描（syntax 开关会影响每个块的判定，必须全量）。
+         观察器驱动的增量路径走 syncLatexSheet(dirtySet)，见 scheduleLatexRescan。 */
       syncLatexSheet()
       syncGlassSheet()
       /* 手绘造型在玻璃之后：它的纸影规则要看玻璃开没开（html:not([data-dsh-glass])）。 */
@@ -9916,44 +9918,6 @@ function makeColorizer(scheme) {
             }),
           ),
 
-          /* 代码块增量。 */
-          h(
-            Row,
-            {
-              title: '代码块增量',
-              hint: '代码块比三列「实」多少。代码要逐字读，所以默认比浮层更实（14）。'
-                + '调低会让代码块跟着壁纸透，调高会挡住背后的壁纸信号。即时生效。',
-            },
-            h(Slider, {
-              label: '代码块增量',
-              min: 0,
-              max: 40,
-              value: parsePercent(snapshot.glassCode, 0, 40, 14),
-              suffix: '%',
-              disabled: snapshot.glass === 'off',
-              onChange: (next) => updateGlassNow({ glassCode: String(next) }),
-            }),
-          ),
-
-          /* 悬停增量。 */
-          h(
-            Row,
-            {
-              title: '悬停增量',
-              hint: '鼠标划过卡片 / 菜单项时「亮起来」多少。0 = 没有悬停反馈；'
-                + '按下态自动取它的 1.8 倍。默认 5。即时生效。',
-            },
-            h(Slider, {
-              label: '悬停增量',
-              min: 0,
-              max: 20,
-              value: parsePercent(snapshot.glassHover, 0, 20, 5),
-              suffix: '%',
-              disabled: snapshot.glass === 'off',
-              onChange: (next) => updateGlassNow({ glassHover: String(next) }),
-            }),
-          ),
-        
 /* 侧栏浓度。 */
           h(
             Row,
@@ -10007,31 +9971,6 @@ function makeColorizer(scheme) {
             }, Number(snapshot.glassPanelOpacity) >= 0 ? '跟随默认' : '已在跟随'),
           ),
 
-          /* 文件预览 / 改动卡片浓度。 */
-          h(
-            Row,
-            {
-              title: '文件预览浓度',
-              hint: '文件 diff、已编辑文件卡、文档预览的不透明度。它们要读代码，'
-                + '所以单独一档：拉高它不会把整个界面一起变实。留空 = 跟随「浮层增量」。即时生效。',
-            },
-            h(Slider, {
-              label: '文件预览浓度',
-              min: 0,
-              max: 100,
-              value: Number(snapshot.glassPreviewOpacity) >= 0 ? Number(snapshot.glassPreviewOpacity) : 85,
-              suffix: '%',
-              disabled: snapshot.glass === 'off',
-              onChange: (next) => updateGlassNow({ glassPreviewOpacity: String(next) }),
-            }),
-            h('button', {
-              type: 'button',
-              className: 'dmt-btn',
-              title: '清除独立值，回到跟随「浮层增量」',
-              onClick: () => updateGlassNow({ glassPreviewOpacity: '-1' }),
-            }, Number(snapshot.glassPreviewOpacity) >= 0 ? '跟随默认' : '已在跟随'),
-          ),
-
           /* 浮层模糊。 */
           h(
             Row,
@@ -10056,30 +9995,6 @@ function makeColorizer(scheme) {
               title: '清除独立值，回到「模糊半径 + 10」',
               onClick: () => updateGlassNow({ glassOverlayBlur: '-1' }),
             }, Number(snapshot.glassOverlayBlur) >= 0 ? '跟随默认' : '已在跟随'),
-          ),
-
-          /* 输入卡浓度（注意：不是模糊）。 */
-          h(
-            Row,
-            {
-              title: '输入卡浓度',
-              hint: '发送框、审批卡、任务卡的不透明度。留空 = 跟随「浮层增量」。即时生效。',
-            },
-            h(Slider, {
-              label: '输入卡浓度',
-              min: 0,
-              max: 100,
-              value: Number(snapshot.glassComposerBlur) >= 0 ? Number(snapshot.glassComposerBlur) : 85,
-              suffix: '%',
-              disabled: snapshot.glass === 'off',
-              onChange: (next) => updateGlassNow({ glassComposerBlur: String(next) }),
-            }),
-            h('button', {
-              type: 'button',
-              className: 'dmt-btn',
-              title: '清除独立值，回到跟随「浮层增量」',
-              onClick: () => updateGlassNow({ glassComposerBlur: '-1' }),
-            }, Number(snapshot.glassComposerBlur) >= 0 ? '跟随默认' : '已在跟随'),
           ),
 
           /* 背景压暗。 */
@@ -11567,8 +11482,8 @@ function makeColorizer(scheme) {
               contourActive = false
               syncContourLayer(false)
               syncWallpaperLayer(false)
-              /* 卸载：停掉输入栏硬裁的 observer 并把 seat 搬回 React 的树里 ——
-                 留着不改回来，宿主下次渲染会对着已脱离的节点更新。 */
+              /* 卸载：停 observer 并把 seat 搬回 React 的树里 —— 留着不改回来，
+                 宿主下次渲染会对着已脱离的节点更新。 */
               syncSeatLift(false)
               if (wallpaperObjectUrl !== null) {
                 try {
@@ -11747,7 +11662,6 @@ function makeColorizer(scheme) {
         glassVeilColor,
         composeBackdrop,
         backdropGradient,
-        glassSolidAlpha,
         glassFloatAlpha,
         glassFloatTarget,
         glassDeltaAlpha,
@@ -11810,8 +11724,11 @@ function makeColorizer(scheme) {
         texSourceOf,
         buildLatexSheet,
         renderTexHtml,
+        syncLatexSheet,
         syncTexLayer,
         disposeTexLayer,
+        MAX_TEX_BLOCK_CHARS,
+        LATEX_RESCAN_DELAYS,
         texStyleOfScopes,
         tokenize,
         makeColorizer,

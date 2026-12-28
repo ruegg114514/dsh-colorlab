@@ -7,6 +7,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed — 玻璃主题的透明模型重做
+
+**删掉全局透明；透明只出现在真有模糊的地方。**
+
+旧模型是「令牌驱动」：把 `--dsw-alias-bg-*`、`--dsw-specific-*`、
+`--shiki-background`、`--changes-fill` 等几十个表面令牌一次性改成 rgba
+半透明，于是「透明」覆盖了整个窗口 —— 连那些根本没有模糊、也不该透明的
+浮层（用户截图里的工具菜单）一起变成了「假玻璃」，背后正文直接穿透。
+
+新模型是「逐处实现」：
+
+| 类别 | 处理 |
+|---|---|
+| 窗（三列、`#root`、`#root` 内部容器、composer 座） | 保持透明 —— 壁纸从这里透上来 |
+| 玻璃处（对话框 / 菜单 / popper / `[data-menu-material]` / 无 role 浮层） | 半透明背景 + `backdrop-filter`，**成对**声明在同一条规则里 |
+| 菜单材质层 | 唯一保留的一对令牌：`--dsw-menu-surface-fill` + `--dsw-menu-backdrop-filter` |
+| 其他一切表面（卡片、代码块、`pre`、行内代码、输入卡、tooltip、文件预览…） | **半透明**，由各自的**元素级**规则声明（不广播令牌） |
+
+因此：
+
+- 卡片、代码块、`pre`、输入卡、卡片填充变量的 rgba 全部**搬进各自的选择器规则** ——
+  不再经过 body 令牌，所以「谁透明」是显式的、可数的；
+- 这些表面不加 `backdrop-filter`（背后是已糊壁纸，再糊纯浪费），
+  玻璃感由「半透明 + 白雾/描边/阴影」承担；
+- 令牌层只留 4 条：`--dsw-alias-bg-base:transparent`、
+  `--dsw-specific-sidebar-fill:transparent`（这两条是窗）、
+  `--dsw-menu-surface-fill` + `--dsw-menu-backdrop-filter`。
+
+### Fixed — 「卡牌、消息发送框没有玻璃」的真正原因
+
+宿主 CSS Modules 的类名是 `哈希_局部名`，**哈希每次构建都变**。
+本项目早期把一批哈希写死进选择器，而当前宿主里它们**全部失效**：
+
+```
+写死                         当前宿主实际
+RlGAzG_card            →     GRgSLq_card
+Dc7zOa_composerSeat    →     an3WzG_composerSeat
+xz4KEq_scroll          →     （已不存在）
+kuvljq_card / flL80G_file / KuQXFq_card / QSKnSa_card / KZf9OG_card /
+j_8BDW_card            →     全部不存在
+```
+
+于是输入卡、输入区容器、四类卡片的规则整条空转 —— 用户看到的
+「卡牌和消息发送框没有玻璃」就是这里，与透明模型无关。
+
+改用两种稳定标识：
+
+- **宿主写在 DOM 上的 `data-*` 属性**：`data-composer-card`、
+  `data-composer-seat`、`data-composer-input`、`data-input-scroll`、
+  `data-conversation-content/scroll/region`（渲染代码里写死，不随构建变化）；
+- **局部名子串**：`[class*="_composerStack"]`、`[class*="_card"]`
+  （`[class*="哈希_局部名"]` 一律废弃）。
+
+卡片选择器不再写死六串哈希，改用 `detectCardTargets` 的运行时检测结果
+（按变量名扫样式表，两种命名格式都能认）；检测未到位时退回
+`[class*="_card"]:not([data-composer-card])`，不会误伤输入卡。
+
+### Removed
+
+- `glassSolidAlpha` / `glassPreviewAlpha` / `glassComposerAlpha` /
+  `glassComposerBlurPx` / `glassSurfaceFlat` / `hazeLayerThin`：
+  随全局透明一起失去消费者，全部删除。
+- `data-dsh-flat` 实心兜底（运行时扫描 + 标记 + 调度 + 测试段）：
+  默认就是不透明，不再需要「没玻璃就涂实」的补丁。
+- 设置页里因此失效的四个滑块：代码块增量、悬停增量、文件预览浓度、输入卡浓度。
+  （`glassCode` / `glassHover` / `glassPreviewOpacity` / `glassComposerBlur`
+  字段本身保留，老 profile 仍能读入，只是不再有 UI。）
+
+### Added
+
+- `tools/audit-glass.js`：DevTools 粘贴即用的玻璃覆盖审计 —— 列出「有半透明底
+  却没有 backdrop-filter」的元素，打印祖先链上的模糊阻断源
+  （filter / opacity / contain:paint / isolation / preserve-3d / will-change），
+  并校验 `--dsw-menu-backdrop-filter` 是否真的在生效。
+- `glass.test` 的 G2 段改成**反向锁**：这些表面令牌一旦重新出现 `rgba(...)`
+  就变红 —— 防止「全局透明」被无意中加回来。
+
+---
+
 ## [1.1.14] — 2026-10-27
 
 ### Reverted

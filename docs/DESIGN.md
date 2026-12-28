@@ -698,22 +698,48 @@ hover + 0.05、active + 0.09。「浮层浓度」滑块 = 在 +0.10 之上再加
 每个涂色点先解 `C' = [(1−α)·F·C − α·(1−F)·B] / (F−α)`，合成后各表面
 保住自己的语义色。
 
-### 输入卡硬裁（seat lift）
+### 透明模型：只有玻璃处才透明（2026-11 重做）
 
-正文从输入卡底下穿帮的解法：把 `[data-composer-seat]` 从滚动容器内部
-**搬到它旁边**（flex 兄弟），滚动内容在卡片上缘被物理裁断，不需要任何
-backdrop-filter。900ms 启动保护 + body MutationObserver + 250ms 去抖，
-玻璃关掉时原位还原。
+早期版本用「令牌驱动」实现整窗玻璃：把 `--dsw-alias-bg-*`、
+`--dsw-specific-*`、`--shiki-background`、`--changes-fill` 等几十个表面
+令牌一次性改成 rgba 半透明。覆盖面确实大 —— 但它是**按颜色传播**的，
+并不知道哪些元素有模糊。结果就是一大批「半透明但零模糊」的假玻璃
+（用户截图里的工具菜单），背后正文直接穿过去。
+
+现在的划分只有三类：
+
+| 类别 | 谁 | 处理 |
+|---|---|---|
+| **窗** | 三列、`#root`、列内容器、composer 座 | 透明 —— 壁纸从这里透上来 |
+| **玻璃处** | 对话框、菜单、popper、`[data-menu-material]`、无 role 浮层 | 半透明背景 **+** `backdrop-filter`，写在同一条规则里 |
+| **表面** | 卡片、代码块、`pre`、行内代码、输入卡、tooltip、预览… | 半透明（**元素级**规则逐个声明，见下） |
+
+表面**不做令牌广播**：每个表面的 rgba 都写在自己的选择器规则里，
+所以「谁透明」是显式的、可数的。浓度用差值 `(F−α)/(1−α)` + 颜色预补偿，
+合成收敛到各档位（浮层 = α+0.10(+fog)、代码块 = α+0.14）。
+
+这些表面**不加** `backdrop-filter`：背后是已经糊好的壁纸层，再糊一遍是
+纯浪费（且 backdrop-filter 让元素成为 fixed 后代的包含块 → tooltip 错位）。
+"玻璃感"由「半透明 + 白雾/描边/阴影」三件套承担。
+
+玻璃处的透明度与模糊**成对出现**，所以不存在「透了但没糊」的中间态。
+菜单材质层是唯一走令牌的通路：`--dsw-menu-surface-fill` +
+`--dsw-menu-backdrop-filter`，因为宿主把这两个值消费在同一个 `.material`
+元素上，天然成对。
 
 ### backdrop-filter 的保留清单
 
-只留在**背后有活文字**的表面：对话框/菜单（frosted）、标题栏拖动区。
+只留在**背后有活文字**的表面：对话框/菜单/无 role 浮层/标题栏拖动区。
 代码块/卡片/输入卡**一律不加**（dsh-theme-endfield 的 glass.md 实测：
 backdrop-filter 使元素成为 fixed 后代的包含块 → tooltip 坐标错乱 +
-ResizeObserver 抖动；且我们的表面背后本来就是糊好的图，再糊是纯浪费）。
-glass.test 有正/负双向锁。
+ResizeObserver 抖动；且这些表面背后没有可糊的东西）。
+`glass.test` 有正/负双向锁，G2 段还有反向锁防止全局透明回潮。
 
 ### 分层浓度可调（2026-10-23，参照 dsh-glass-ranswork）
+
+> ⚠️ 2026-11：透明模型重做后，`glassCode` / `glassHover` 两档**不再有消费者**
+> （代码块、卡片已改实色），设置页上对应的两个滑块已删除。字段本身保留，
+> 老 profile 仍能读入。下面这段记录的是当时的背景，可作为 `glassFloat` 的说明。
 
 原来 `GLASS_TIER` 是五个写死的常量（`float 0.10 / code 0.14 / hover 0.05 /
 banner 0.04 / fogPer 0.30`）。参照插件 dsh-glass-ranswork 的做法相反 ——
@@ -894,42 +920,6 @@ const veilMode = state.glassBackground === 'gradient' && state.glassVeil === 'au
 - `glassVeilColor()` 本身的行为不变，只是调用方换了个参数。
 
 `glass.test` 有断言锁这条（含变异验证：还原成旧行为会让 3 条断言变红）。
-
-### seat 抬升调度：回退定案（2026-10-27 第二十四轮）
-
-**第二十三轮针对「新会话输入区透明」做的整套改动（防抖上限 +
-lifted 标记 + 未抬升垫底）连同第二十一轮的防抖改造一起回退。**
-
-#### 回退原因：最初的诊断就是错的
-
-第二十一轮把节流改防抖的理由是「250ms 到点落在 React commit 之间 →
-removeChild 崩树 → 重启后会话加载失败」。这个因果链是**推测**，
-没有真机证据。回退后用户确认：节流原样时「重启不自动加载」**依然存在**
-—— 证明该症状与抬升时机无关，防抖改动是在错误诊断上叠的层。
-
-更糟的是它引入了一个**可见的新 bug**：
-
-```
-防抖 600ms（流式期无限重置 → 上限 1500ms）
-  ↓ 空窗期 seat 还浮在正文上
-我们的规则让 seat 透明（硬裁的前提）
-  ↓ 正文穿过输入框
-垫底修复：未抬升时垫输入卡浓度
-  ↓ 但输入卡浓度 = f(表面浓度, 浮层增量)
-用户表面浓度 = 0 → 垫底 alpha 只有 0.2 → 等于没垫
-```
-
-每一层修复都在给上一层的副作用打补丁 —— 这是**错误方向上的**
-典型螺旋。正确做法是回到原始形态，重新诊断真因。
-
-#### 定案
-
-- `scheduleSeatLift` 回到 **250ms 节流**（`if (timer !== null) return`），
-  无标记、无垫底。测试锁住节流语义：改回防抖会让断言变红。
-- 菜单外壳模糊（`data-menu-material`）与 seat 无关，**保留**。
-- 「重启后不自动加载」是**未解决的已知问题**，症状在节流/防抖两种
-  调度下都存在。下次诊断要从「失败时刻的控制台报错/组件状态」入手，
-  不再从 DOM 时序猜。
 
 ### 菜单外壳的雾面与座的空窗期（2026-10-27 第二十三轮）
 
@@ -2278,14 +2268,15 @@ node scripts/test-all.mjs --electron
 | 语法检查 ×2 | `index.js` / `client.js` 能被解析 |
 | `verify.mjs` | 令牌名合法性 / 值合法性 / 双值齐备 / WCAG 对比度 / 覆盖完整性 / **正文与过程行选择器、var() 兜底、注入防御** / **两类卡片的底色覆盖** |
 | `card.test.mjs` | 从**安装态 app.asar** 抠出宿主真实 CSS，验证**两类卡片组件**（`_card` / `_root`）都能被检出并生成覆盖规则 |
-| `latex.test.mjs` | 代码高亮的令牌映射：function = `var(blue)`、keyword/string/constant 不被误改、Markdown 三条规则存在且用稳定前缀锚点 |
+| `latex.test.mjs` | 语法/配色真源一致性、按语言名判定、逐字符颜色对标、渲染层挂载不碰宿主 DOM、**重渲染风暴防护**（脏块隔离 / 48KB 上限 / 自适应延迟档锁） |
 | `runtime.test.mjs` | 两条通道切换、`theme/change` 重算、浅色回退、开关、**正文与过程行样式表挂载/卸载**、`ctx.dispose` 无残留 |
 | `custom.test.mjs` | 自定义配色传导、非法输入防御、无死槽位、方案保存/载入/上限、对比度计算、**正文亮度三档与层次保持** |
 | `page.test.mjs` | 设置页渲染、控件数量、正文/过程行预览、槽位取色、勾选写盘、方案载入/删除、**亮度档位写盘** |
 | `contract.test.mjs` | profile 登记、软链、`patch.id` 与 `SETTINGS_ENTRY` 一致、无 insert 行但配置覆盖行已落盘 |
 | `loader.test.mjs` | 复刻宿主的 `dsh.client` 解析器，验证声明形状、包名归一、exports 指向、patch 行 |
 | `host.test.mjs` | `webserver/index-inject` 注入内容、开关生效、Config schema 与 volatile 标记、**探测失败落诊断文件** |
-| `glass.test.mjs` | 玻璃表生成：三列透明、差值收敛到档位、颜色预补偿、veil 合成进背景层、**括号逐行平衡**（事故回归锁）、backdrop-filter 正/负清单、seat 硬裁接线、压暗联动 |
+| `glass.test.mjs` | 玻璃表生成：三列透明、差值收敛到档位、颜色预补偿、veil 合成进背景层、**括号逐行平衡**（事故回归锁）、backdrop-filter 正/负清单（座必须糊 / 卡片不许糊）、**「绝不搬移 seat」反向锁**、压暗联动 |
+| `seat.test.mjs` | 会话结构安全：源码级无任何搬移 React 节点的入口 + 行为级 1.3 秒变动风暴后 `seat.parentElement === scroll`、`insertBefore(views, seat)` 不抛、切会话不回抬 |
 | `shape.test.mjs` | 手绘造型：总闸逐条前缀、四角互不相同且差 ≤4px、纸影的玻璃让位条件、分界线三件套、卸载零残留 |
 | `contour.test.mjs` | 等高线：同种子逐字节确定性、8×5 覆盖率零空格、无碎屑、环精确闭合、视口自适应单调、一笔总描、**worker source 假 self 回放**（init/frame/recolor/rebuild/error）、成本降级与启动阶梯接线 |
 

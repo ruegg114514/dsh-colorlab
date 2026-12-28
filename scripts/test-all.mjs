@@ -35,6 +35,7 @@ const suites = [
   { name: 'LaTeX 代码块判定', args: [join(here, 'latex.test.mjs')] },
   { name: '玻璃界面（壁纸 + 单层 alpha）', args: [join(here, 'glass.test.mjs')] },
   { name: '等高线背景（移植管线）', args: [join(here, 'contour.test.mjs')] },
+  { name: '会话结构与输入栏（React 安全）', args: [join(here, 'seat.test.mjs')] },
   { name: '手绘造型（shape）', args: [join(here, 'shape.test.mjs')] },
   { name: '运行时行为', args: [join(here, 'runtime.test.mjs')] },
   { name: '自定义配色与配色方案', args: [join(here, 'custom.test.mjs')] },

@@ -88,7 +88,7 @@ check(radiusLines.length >= 6, '① 不规则圆角覆盖 6+ 类表面', String(
   check(new Set(vals).size === 4 && Math.max(...vals) - Math.min(...vals) <= 4,
     '四角互不相同且差 ≤4px（手绘感不是锯齿感）', vals.join('/'))
 }
-check(radiusLines.some((l) => l.includes('RlGAzG_card')), '输入卡有圆角')
+check(radiusLines.some((l) => l.includes('data-composer-card')), '输入卡有圆角')
 check(radiusLines.some((l) => l.includes('[role="dialog"]')), '对话框有圆角')
 check(radiusLines.some((l) => l.includes('.md-code-block')), '代码块有圆角')
 check(radiusLines.some((l) => l.includes('.kuvljq_card')) && radiusLines.some((l) => l.includes('.flL80G_root')),
@@ -103,7 +103,7 @@ check(radiusLines.some((l) => l.includes('.kuvljq_card')) && radiusLines.some((l
 /* ③ 微抬 */
 check(lines.some((l) => /button:hover:not\(:disabled\)\{transform:translateY\(-1px\)/.test(l)),
   '③ 按钮悬停微抬 -1px')
-check(lines.some((l) => l.includes('RlGAzG_card"]:focus-within') && l.includes('translateY(-1px)')),
+check(lines.some((l) => l.includes('[data-composer-card]:focus-within') && l.includes('translateY(-1px)')),
   '③ 输入卡聚焦微抬')
 /* ④ 分界线 */
 {
@@ -121,7 +121,7 @@ check(lines.some((l) => l.includes('RlGAzG_card"]:focus-within') && l.includes('
 
 /* C. 与玻璃独立 + 深浅 */
 console.log('  C. 独立性与深浅')
-check(buildShapeSheet({ shape: 'on', glass: 'off' }, dark, true, targets).includes('RlGAzG_card'),
+check(buildShapeSheet({ shape: 'on', glass: 'off' }, dark, true, targets).includes('data-composer-card'),
   '玻璃关时造型表照常出（互相独立）')
 const lightCss = buildShapeSheet({ shape: 'on' }, { base: '#FFFFFF' }, false, targets)
 check(lightCss.includes('rgba(92, 110, 113') && !lightCss.includes('rgba(0, 0, 0, 0.28)'),

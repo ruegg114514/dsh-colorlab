@@ -201,12 +201,18 @@ until you open the fold and set one. Previously overlay blur was derived as
 glassBlur + 10 and could not be adjusted.
 
 > **Composer is opacity here, not blur** - deliberately different from the
-> reference plugin. We do *seat lift* (see DESIGN.md): the composer is hoisted
-> out of the scroll flow so content physically clips at its top edge. Nothing
-> live sits behind it, so a backdrop-filter there would only buy the
+> reference plugin. The composer *seat* (the band around the input card) paints
+> its own bottom-anchored gradient plus a backdrop-filter, so live body text
+> scrolling underneath is blurred into light and shadow instead of staying
+> readable. The card itself gets no filter: a filter there would only buy the
 > containing-block side effect (fixed-positioned tooltips drifting) with zero
-> visual gain. That filter was removed on purpose on 2026-10-22, and a test
-> now locks it out.
+> visual gain, and a test locks that out.
+>
+> This replaces the old *seat lift*, which physically moved the React-managed
+> `[data-composer-seat]` out of the scroll container. It was removed on
+> 2026-11-02: reparenting a React node made the host's session-restore commit
+> throw `NotFoundError`, which blanked the conversation until you switched
+> session. See DESIGN.md for the full failure chain.
 
 ### Ambient palette
 
@@ -468,13 +474,16 @@ Markdown 角色色、配色方案存取、实时 WCAG 对比度提示、深浅�
 打开「玻璃界面」后，三列变成盖在背景层上的半透明面板 —— 背景可以是
 Windows 桌面壁纸、程序生成的渐变光斑、或**等高线**（移植自
 dsh-theme-endfield 的地形线）。模糊只做一次、做在背景层自己身上，
-所以所有面板"看到"的是同一张糊好的底；每一层只涂自己档位与下层之间的
-**差值**，卡片永远比正文列实一档，列永远保住主题色而不是被冲淡。
+所以所有面板"看到"的是同一张糊好的底。
+
+**透明只出现在真正有模糊的地方**：三列、对话框、菜单和无 role 浮层是
+「半透明 + 毛玻璃」成对出现的；卡片、代码块、输入卡、tooltip 等表面保持
+实色 —— 它们背后没有模糊，半透明只会让正文从字缝里透出来。
 
 ![玻璃界面：壁纸背景 + 半透明面板 + 等高线选项](assets/screenshot-glass.png)
 
 > 截图：开玻璃 + 壁纸背景。侧栏、会话区、右栏读起来是一整张 tinted 玻璃；
-> 输入卡被硬裁在滚动内容之上，正文不会从卡片底下穿帮。
+> 输入卡是实色板，正文不会从卡片底下穿帮。
 
 ### 背景地面：光晕 / 分割 / 叠加
 
@@ -628,10 +637,14 @@ a=20% 时实际是 36% —— 滑块就对不上了）。
 原来浮层模糊是从 `glassBlur + 10` 硬算出来的，没法单独调。
 
 > **输入卡这一项在我们这里管的是浓度，不是模糊** —— 与参照插件有意不同。
-> 我们做了 seat lift（见 DESIGN.md）：输入卡被抬出滚动流，内容物理硬断在
-> 卡片上沿，**背后没有活文字**。所以在卡片上挂 backdrop-filter 只会买到
-> 「成为 fixed 后代包含块 → tooltip 坐标漂移」这个副作用，视觉收益为零。
-> 那层 filter 在 2026-10-22 就已经删掉，现在有测试锁着它不许回来。
+> 糊掉背后正文这件事由**座**（输入卡周围那一圈）承担：它自己铺一层固定 alpha
+> 的渐变 + backdrop-filter。卡片本体不加 filter，因为那只会买到
+> 「成为 fixed 后代包含块 → tooltip 坐标漂移」这个副作用，视觉收益为零
+> （有测试锁着它不许回来）。
+>
+> 那层「座」原来是不涂色、靠把输入卡**搬出滚动流**做硬裁来遮挡的（seat lift）。
+> 该方案已在 2026-11-02 彻底删除：移动 React 托管的节点会让宿主恢复会话时
+> commit 抛 `NotFoundError`，表现就是每次重启都要切一次会话才有内容。
 
 ### 氛围光配色
 

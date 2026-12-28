@@ -386,6 +386,125 @@ console.log('  D. 渲染层挂载')
   check(!original._classes.has('dmt-tex-hidden'), '卸载后宿主 <code> 恢复显示')
 }
 
+/* ------------------------------------------------------------------ *
+ * E. 重渲染风暴防护（bug 2 回归锁，2026-11-02）
+ *
+ * ## 这个套件锁的是什么
+ *
+ * 用户报「页面突然卡死，大部分地方冻结，只有一小块地方还能动」。
+ *
+ * 真因：LaTeX 观察器挂在 body 上（流式输出时**每一帧**都有 childList 变动），
+ * 原来每次都用固定 50ms 合帧、合帧一结束就被下一次变动重新武装 ——
+ * 而每次合帧都是一次**整块重分词 + 重着色 + 整个 innerHTML 重写**。
+ *
+ * 实测（tools/bench-hotpath.mjs，node v24 / V8）：
+ *
+ *   2.3 KB  →  9.4 ms，输出 53 KB / 1.3k span
+ *   28.7 KB → 75.3 ms，输出 661 KB / 16,464 span（23 倍膨胀）
+ *
+ * 占空比接近 100%，单次任务可达数秒，且成本随流式长度**超线性**增长。
+ * 主线程被占满 → 输入/点击/React 渲染全部排队（"整页冻结"），
+ * 只有合成器驱动的东西还在动（worker 画的等高线、transform 动画、
+ * 原生滚动）—— 正是"只有一小块地方能动"。
+ *
+ * 三条修正各锁一条：
+ *   E1 脏块集合：只为变动涉及的块重渲染，不再全文档扫描
+ *   E2 自适应合帧：压力越大等待越久（50 → 120 → 250ms）
+ *   E3 超大块上限：超过阈值直接交回宿主 Shiki
+ * ------------------------------------------------------------------ */
+
+console.log('  E. 重渲染风暴防护（bug 2）')
+
+{
+  const mkBlock = (text) => {
+    const original = makeEl('code', text)
+    const pre = makeEl('pre')
+    pre._classes.add('shiki')
+    pre.appendChild(original)
+    const langSpan = makeEl('span', 'latex')
+    const banner = makeEl('div')
+    banner.appendChild(langSpan)
+    banner.querySelector = (sel) => (sel === 'span' ? langSpan : null)
+    const block = makeEl('div')
+    block._classes.add('md-code-block')
+    block.querySelector = (sel) => (sel === '[data-code-block-banner]' ? banner : null)
+    block.appendChild(pre)
+    pre.closest = (sel) => (sel === '.md-code-block' ? block : null)
+    return pre
+  }
+  const theme = {
+    ctx: { on: () => () => {} },
+    getTheme: () => ({ active: { colorScheme: 'dark', tokens: {} }, preference: 'dark', revision: 1 }),
+    overrideTokens: () => () => {},
+  }
+  const startWith = (pres) => {
+    const dom = createFakeDom(pres)
+    const mod = loadPlugin(dom)
+    mod.apply({
+      effect(f) { f() }, on: () => () => {},
+      get: (n) => (n === 'theme' ? theme : undefined), theme,
+    })
+    return mod.__test
+  }
+
+  /* ---- E1. 脏块集合：只重画被报脏的那个块 ---- */
+  const blockA = mkBlock('\\chapter{甲}')
+  const blockB = mkBlock('\\chapter{乙}')
+  const t3 = startWith([blockA, blockB])
+  t3.syncLatexSheet()
+  const layersOf = (pre) => pre.children.filter((c) => c._classes.has('dmt-tex-layer'))
+  check(layersOf(blockA).length === 1 && layersOf(blockB).length === 1,
+    '全量扫描给两个块都挂上了渲染层')
+
+  const bBefore = layersOf(blockB)[0].innerHTML
+  blockA.children[0].textContent = '\\chapter{甲改}'
+  t3.syncLatexSheet(new Set([blockA]))
+  check(layersOf(blockA)[0].innerHTML === t3.renderTexHtml('\\chapter{甲改}'),
+    '脏块 A 被重画（内容跟上）')
+  check(layersOf(blockB)[0].innerHTML === bBefore,
+    '未报脏的块 B **没有**被重画（内容不变）')
+
+  /* ---- E3. 超大块：交回宿主 Shiki ---- */
+  const hugeText = '\\section{大块}\n' + 'x &= y + z \\\\\n'.repeat(4000)
+  check(hugeText.length > 48 * 1024, '构造的测试块确实超过上限',
+    String(hugeText.length) + ' chars')
+  const hugeBlock = mkBlock(hugeText)
+  const tHuge = startWith([hugeBlock])
+  tHuge.syncLatexSheet()
+  check(hugeBlock.children.every((c) => !c._classes.has('dmt-tex-layer')),
+    '超过 48KB 的块不挂我们的渲染层（交回宿主 Shiki）')
+  check(!hugeBlock._classes.has('dmt-latex'),
+    '超大块不标 dmt-latex（否则覆盖表会把它当 LaTeX 处理）')
+
+  const smallBlock = mkBlock('\\chapter{刚好小}')
+  const tSmall = startWith([smallBlock])
+  tSmall.syncLatexSheet()
+  check(smallBlock.children.some((c) => c._classes.has('dmt-tex-layer')),
+    '未超上限的块仍然挂渲染层（不是全部关掉）')
+}
+
+/* ---- E2. 自适应合帧：压力越大延迟越久（源码级双向锁） ---- */
+{
+  const srcText = readFileSync(join(root, 'client.js'), 'utf8')
+  check(/const LATEX_RESCAN_DELAYS = \[50, 120, 250\]/.test(srcText),
+    '合帧延迟档是 50/120/250ms（压力分三档）')
+  const schedSrc = srcText.slice(srcText.indexOf('function scheduleLatexRescan'),
+    srcText.indexOf('function scheduleLatexRescan') + 2200)
+  check(/LATEX_RESCAN_DELAYS\[tier\]/.test(schedSrc),
+    'scheduleLatexRescan 按压力档取延迟（不是写死 50）')
+  check(/latexPressureCount/.test(schedSrc) && /LATEX_PRESSURE_WINDOW/.test(schedSrc),
+    '有压力采样（1 秒窗口计数）')
+  check(/const LATEX_PRESSURE_SAMPLES = \[3, 6\]/.test(srcText),
+    '压力阈值 3 / 6（0-2 批 → 50ms，3-5 → 120ms，≥6 → 250ms）')
+  /* 观察器必须把 records 传进来 —— 否则脏集永远是空的，退化成全量扫描。 */
+  check(/new MutationObserver\(\(records\) => scheduleLatexRescan\(records\)\)/.test(srcText),
+    '观察器把变动记录传给合帧函数（脏集路径的入口）')
+  check(/if \(latexDirtyBlocks === null\) latexDirtyBlocks = new Set\(\)/.test(srcText),
+    '脏块集合在合帧窗口内累积')
+  check(/blocks = document\.querySelectorAll\('pre\.shiki'\)/.test(srcText),
+    '设置变更时仍走全量扫描（syntax 开关要影响每个块）')
+}
+
 console.log('')
 if (failures > 0) {
   console.log(`✗ ${failures} 项失败`)
